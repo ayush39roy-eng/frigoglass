@@ -7,6 +7,8 @@ import type { WorkflowStepKind } from '@/types/enums';
 import {
   barGeometry,
   delayConnectorGeometry,
+  lastScaleWeek,
+  weekToX,
   type WeekScale,
 } from '../lib/gantt-coordinates';
 import { stepHatchId, stepTint, type StepColor } from '../lib/step-colors';
@@ -46,6 +48,8 @@ import { stepHatchId, stepTint, type StepColor } from '../lib/step-colors';
  */
 
 export const GANTT_HATCH_PATTERN_ID = 'gantt-hatch-pattern';
+/** P63 (ADR 0072): the muted neutral hatch of a passed-step marker. */
+export const GANTT_PASSED_PATTERN_ID = 'gantt-passed-pattern';
 /** Vertical sheen on planned bars (2026-10-01 Gantt polish) — lighter top edge. */
 export const GANTT_PLANNED_GRADIENT_ID = 'gantt-planned-gradient';
 
@@ -92,6 +96,17 @@ export function GanttHatchDefs({ slots = [] }: { slots?: readonly number[] } = {
           stroke="hsl(var(--color-gantt-actual-hatch))"
           strokeWidth={1.4}
         />
+      </pattern>
+      <pattern
+        id={GANTT_PASSED_PATTERN_ID}
+        patternUnits="userSpaceOnUse"
+        width={3}
+        height={3}
+        patternTransform="rotate(45)"
+      >
+        {/* A path, not a rect: the bar tests count only bar rects. */}
+        <path d="M0 0H3V3H0Z" fill="hsl(var(--color-surface-sunken))" />
+        <line x1={0} y1={0} x2={0} y2={3} stroke="hsl(var(--color-text-subtle))" strokeWidth={1} />
       </pattern>
       <linearGradient id={GANTT_PLANNED_GRADIENT_ID} x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stopColor="hsl(var(--color-gantt-planned) / 0.78)" />
@@ -287,6 +302,51 @@ export function GanttBarGroup({
           />
         </g>
       ) : null}
+    </g>
+  );
+}
+
+/** Width of a passed-step marker, in px (a fixed tick — never a week span). */
+export const PASSED_MARKER_WIDTH = 6;
+
+/**
+ * P63 (ADR 0072, API_CONTRACT_P63 §2): a PASSED step — a Not Started step the
+ * project has already moved beyond. Its run row is zero-length (planned start
+ * = end = the marker week), so it is drawn as a small muted hatched tick at
+ * the LEFT edge of the marker week, never as a 1-week bar. Nothing is drawn
+ * when the marker week is off the axis. `label` names it for AT and on hover.
+ */
+export function PassedStepMarker({
+  markerWeek,
+  scale,
+  rowHeight,
+  label,
+}: {
+  markerWeek: number | null;
+  scale: WeekScale;
+  rowHeight: number;
+  label: string;
+}): React.JSX.Element | null {
+  if (markerWeek == null || markerWeek < scale.originWeek || markerWeek > lastScaleWeek(scale)) return null;
+  const h = Math.min(12, rowHeight - 4);
+  const w = Math.min(PASSED_MARKER_WIDTH, scale.weekWidthPx);
+  const x = weekToX(markerWeek, scale);
+  const y = (rowHeight - h) / 2;
+  return (
+    <g role="img" aria-label={label} data-testid="gantt-passed-marker" data-week={markerWeek}>
+      <title>{label}</title>
+      <rect
+        x={x}
+        y={y}
+        width={w}
+        height={h}
+        rx={1.5}
+        data-bar="passed"
+        fill={`url(#${GANTT_PASSED_PATTERN_ID})`}
+        stroke="hsl(var(--color-text-subtle))"
+        strokeWidth={1}
+        strokeDasharray="2 1.5"
+      />
     </g>
   );
 }

@@ -51,6 +51,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import domain_constants as dc
 from models.enums import LabRegion, ProjectPriority, ProjectStatus
 from models.hub import Hub
 from models.project import Project, workflow_id_for_hub
@@ -119,6 +120,7 @@ def _live_step_row(
     own_kinds: frozenset[str],
     table_weeks: int,
     weight_weeks: int,
+    predecessor_ids: tuple[str, ...] = (),
 ) -> LiveStepRow:
     """One live row in the run input's terms (OR-3 / F4, see the module
     docstring): `lead_weeks` is the scheduler's `lead_weeks ?? table`."""
@@ -132,6 +134,7 @@ def _live_step_row(
         excluded=s.excluded,
         kind=kind,
         lab_hold_weeks=s.plan_lab_hold_weeks,
+        step_id=s.step_template_id,
     )
     return LiveStepRow(
         step_id=s.step_template_id,
@@ -151,6 +154,14 @@ def _live_step_row(
         excluded=s.excluded,
         # ADR 0071: the copy's room weeks (I25 lab half `min(hold, ·)`).
         lab_hold_weeks=s.plan_lab_hold_weeks,
+        # ADR 0072 (R63-1 / I25): the passed-step predicate's inputs, so a
+        # passed step's remaining is 0 (the signed copied gap; none on the
+        # workflow's first step, as the run input).
+        gap_weeks=s.plan_gap_weeks if predecessor_ids else 0,
+        predecessor_ids=predecessor_ids,
+        # ADR 0073 (R64-6 / R64-8, I26): an added step's split weight is 0;
+        # its `lead_weeks` above is its own copy, never a share.
+        effort_weight_weeks=0 if dc.is_added_step_id(s.step_template_id) else None,
     )
 
 
@@ -170,12 +181,17 @@ async def load_live_project_rows(
     projects = list((await db.execute(stmt)).scalars().all())
     if not projects:
         return [], {}
-    kinds = {
-        t_id: kind.value
-        for t_id, kind in (
-            await db.execute(select(WorkflowStepTemplate.id, WorkflowStepTemplate.kind))
-        ).all()
-    }
+    template_rows = (
+        await db.execute(
+            select(
+                WorkflowStepTemplate.id,
+                WorkflowStepTemplate.kind,
+                WorkflowStepTemplate.predecessor_ids,
+            )
+        )
+    ).all()
+    kinds = {t_id: kind.value for t_id, kind, _ in template_rows}
+    predecessors = {t_id: tuple(preds or ()) for t_id, _, preds in template_rows}
     lead_rows = (await db.execute(select(WorkflowLeadTime))).scalars().all()
     lead = {(lt.workflow_id, lt.category, lt.step_id): int(lt.weeks) for lt in lead_rows}
     weight = {
@@ -222,6 +238,7 @@ async def load_live_project_rows(
                         weight_weeks=weight.get(
                             (workflow_id, category or "", s.step_template_id), 0
                         ),
+                        predecessor_ids=predecessors.get(s.step_template_id, ()),
                     )
                     for s in steps.get(p.id, [])
                 ),

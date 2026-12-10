@@ -108,6 +108,8 @@ from services.hub_scope import (
 )
 from services.lab_hold import run_row_lab_weeks
 from services.plan_clock import PlanClock, get_plan_clock
+from services.run_row_leaders import books_engineer_filter, split_weekly
+from services.run_step_effort import weekly_effort_for_rows
 
 router = APIRouter(prefix="/planning", tags=["capacity-planning"])
 
@@ -314,7 +316,8 @@ def _project_predicate(
             Project.id.in_(
                 select(ScheduleRunProjectStep.project_id).where(
                     ScheduleRunProjectStep.schedule_run_id == run_id,
-                    ScheduleRunProjectStep.assigned_engineer_id.in_(engineer_id),
+                    # ADR 0074 (R65-8): or a leader of one of its segments.
+                    books_engineer_filter(engineer_id),
                 )
             )
         )
@@ -448,27 +451,51 @@ async def resource_load(
                 ScheduleRunProjectStep.assigned_engineer_id,
                 ScheduleRunProjectStep.assigned_chamber_id,
                 ScheduleRunProjectStep.lab_hold_weeks,
+                ScheduleRunProjectStep.start_week,
+                ScheduleRunProjectStep.end_week,
+                ScheduleRunProjectStep.leader_segments,
+                ScheduleRunProjectStep.id,
             )
             .join(Project, ScheduleRunProjectStep.project_id == Project.id)
             .where(
                 ScheduleRunProjectStep.schedule_run_id == active_run.id,
                 ScheduleRunProjectStep.skipped.is_(False),
+                # ADR 0072 (I68): a passed row books nothing.
+                ScheduleRunProjectStep.passed.is_(False),
             )
         )
         if predicate is not None:
             base = base.where(predicate)
         if engineers:
-            for step_id, duration, eng_id, _, _hold in (
-                await db.execute(
-                    base.where(
-                        ScheduleRunProjectStep.assigned_engineer_id.in_([e.id for e in engineers])
-                    )
-                )
+            shown = {e.id for e in engineers}
+            handover_ids: list[uuid.UUID] = []
+            for step_id, duration, eng_id, _, _hold, _s, _e, segments, row_id in (
+                await db.execute(base.where(books_engineer_filter(shown)))
             ).all():
-                if eng_id is not None and kinds.get(step_id) == WorkflowStepKind.DESIGN:
+                if kinds.get(step_id) != WorkflowStepKind.DESIGN:
+                    continue
+                if segments:
+                    handover_ids.append(row_id)
+                elif eng_id is not None:
                     eng_load[eng_id] += duration
+            if handover_ids:
+                # ADR 0074 (R65-8, P65-R01): a handover row's effort per week
+                # follows that week's leader FTE (`weekly_effort_for_rows`,
+                # the Capacity rule); each leader gets their weeks' share.
+                handover_rows = (
+                    await db.execute(
+                        select(ScheduleRunProjectStep).where(
+                            ScheduleRunProjectStep.id.in_(handover_ids)
+                        )
+                    )
+                ).scalars().all()
+                weekly = await weekly_effort_for_rows(db, active_run, handover_rows)
+                for row in handover_rows:
+                    for eid, parts in split_weekly(row, weekly.get(row.id, {}).items()).items():
+                        if eid in shown:
+                            eng_load[eid] += sum(v for _, v in parts)
         if chambers:
-            for step_id, duration, _, ch_id, hold in (
+            for step_id, duration, _, ch_id, hold, *_rest in (
                 await db.execute(
                     base.where(
                         ScheduleRunProjectStep.assigned_chamber_id.in_([c.id for c in chambers])

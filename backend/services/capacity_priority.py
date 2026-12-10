@@ -41,6 +41,7 @@ from models.workflow import ProjectWorkflowStep
 from services.active_run import step_kinds_for_run
 from services.capacity_supply import round2
 from services.lab_hold import held_weeks_from
+from services.passed_steps import run_row_books_nothing
 from services.priority_applicability import priority_applicable
 from services.run_step_effort import effort_from, spread_effort, weekly_effort_for_rows
 
@@ -193,7 +194,7 @@ async def remaining_run_load_by_project(
     design_rows = [
         r
         for r in rows
-        if not r.skipped
+        if not run_row_books_nothing(r)
         and (r.project_id, r.step_template_id) not in done
         and kinds.get(r.step_template_id) == WorkflowStepKind.DESIGN
     ]
@@ -205,7 +206,7 @@ async def remaining_run_load_by_project(
     for r in rows:
         pid = r.project_id
         seen.add(pid)
-        if r.skipped or (pid, r.step_template_id) in done:
+        if run_row_books_nothing(r) or (pid, r.step_template_id) in done:
             continue
         kind = kinds.get(r.step_template_id)
         if kind == WorkflowStepKind.DESIGN:

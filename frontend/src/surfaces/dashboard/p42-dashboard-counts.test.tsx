@@ -169,6 +169,7 @@ describe('P42 Executive view', () => {
 
   it('the risk list leaves out every project that does not count toward the year', () => {
     const reg = (id: string, o: Partial<ProjectFilterRow>): ProjectFilterRow => ({
+      has_leader_schedule: false,
       priority_applicable: true,
       project_id: id,
       project_name: `Register ${id}`,

@@ -348,7 +348,11 @@ def scenario_oem_project_on_greece_capacity_hub() -> None:
     lab = [s for s in o.steps if s.kind == "lab" and not s.skipped]
     check("capacity hub: scheduled, has a leader", not o.left_out and not o.no_leader)
     check("capacity hub: B-OEM leader is category-eligible", not o.cat_not_allowed)
-    check("capacity hub: OEM workflow, 14 rows", [s.step_id[:4] for s in o.steps] == ["OEM-"] * 14)
+    n_oem = sum(1 for t in si.workflow_steps if t.workflow_id == "OEM")
+    check(
+        "capacity hub: OEM workflow, one row per OEM step",
+        [s.step_id[:4] for s in o.steps] == ["OEM-"] * n_oem,
+    )
     check(
         "capacity hub: every design step on the Greek engineer",
         bool(design) and all(s.assigned_engineer_id == "eng-gr-oem" for s in design),

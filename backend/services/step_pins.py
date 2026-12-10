@@ -212,7 +212,7 @@ def current_length_weeks(
 
     - the live pin's length, if one is set;
     - else the active run row's window length (`end − start + 1`); a skipped
-      run row is 0;
+      run row is 0; a passed run row (ADR 0072) is ignored;
     - else `ceil(eff / fte)` for a design step of a non-frozen project with a
       valid leader FTE, otherwise `eff`.
     """
@@ -221,7 +221,9 @@ def current_length_weeks(
         length = pin_length(row.manual_start_week, row.manual_end_week)
         if length is not None:
             return length
-    if run_step is not None:
+    # ADR 0072 (R63-2): a passed row's window is a 1-week marker, not a
+    # length; the step's own length below applies (as with no run row).
+    if run_step is not None and not run_step.passed:
         if run_step.skipped:
             return 0
         return run_step.end_week - run_step.start_week + 1

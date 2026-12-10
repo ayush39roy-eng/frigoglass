@@ -82,6 +82,7 @@ from services.plan_clock import PlanClock, get_plan_clock
 from services.project_effort import TRIGGER_STAGE_STATUS, rederive_project_effort
 from services.rate_limit import TokenBucketLimiter
 from services.run_dispatch import dispatch_greedy, enqueue_or_fail, find_in_flight_run
+from services.run_row_leaders import row_engineer_ids
 from services.schedule_persistence import create_queued_schedule_run
 from services.schedule_stale import mark_projects_stale
 from services.step_pin_clear import clear_pin_if_started
@@ -292,21 +293,20 @@ async def _validate(
         ).scalars()
     }
     active_run = await get_active_run(db)
-    run_assignees: dict[tuple[uuid.UUID, str], uuid.UUID | None] = {}
+    run_assignees: dict[tuple[uuid.UUID, str], tuple[uuid.UUID, ...]] = {}
     if active_run is not None and project_ids:
-        for pid, step_id, eid in (
+        for run_row in (
             await db.execute(
-                select(
-                    ScheduleRunProjectStep.project_id,
-                    ScheduleRunProjectStep.step_template_id,
-                    ScheduleRunProjectStep.assigned_engineer_id,
-                ).where(
+                select(ScheduleRunProjectStep).where(
                     ScheduleRunProjectStep.schedule_run_id == active_run.id,
                     ScheduleRunProjectStep.project_id.in_(project_ids),
                 )
             )
-        ).all():
-            run_assignees[(pid, step_id)] = eid
+        ).scalars():
+            # ADR 0074 (R65-8): the assignee and every segment leader.
+            run_assignees[(run_row.project_id, run_row.step_template_id)] = tuple(
+                sorted({*row_engineer_ids(run_row)}, key=str)
+            )
     due = await due_stages_for(db, list(projects), active_run=active_run, current_week=week)
     due_keys = {(s.project_id, s.step_id) for stages in due.values() for s in stages}
 
@@ -327,7 +327,7 @@ async def _validate(
         row = live_rows.get(key)
         assignees = (
             row.assigned_engineer_id if row is not None else None,
-            run_assignees.get(key),
+            *run_assignees.get(key, ()),
         )
         if project is None or not access.can_write_stage(project, assignees):
             # Same answer for "does not exist", "out of scope" and "not

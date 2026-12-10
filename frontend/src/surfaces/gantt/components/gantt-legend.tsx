@@ -7,7 +7,9 @@ import { formatWeek } from '@/lib/format';
 import { useCurrentWeek, usePlanYearLabels, useYearEndWeek, yearEndText } from '@/lib/plan-clock';
 
 import type { GanttProjectRow } from '../api/types';
-import { STEP_COLORS, STEP_LETTERS, stepTint, type StepCode } from '../lib/step-colors';
+import { PASSED_STATUS_LABEL } from '../lib/passed-step';
+import { servedStepInfo, servedStepsByWorkflow } from '../lib/served-steps';
+import { STEP_COLORS, stepColor, stepTint } from '../lib/step-colors';
 
 /** Hatch swatch (CSS) matching the SVG actual-bar pattern. */
 function hatch(slotVar: string): React.CSSProperties {
@@ -21,26 +23,22 @@ function hatch(slotVar: string): React.CSSProperties {
  * P40-T01: which colour is which step. One row per workflow present in the
  * view (PDD, OEM), one chip per step: the colour, the step letter and the
  * SERVED step name (read from the rows' `step_name`, never typed here).
+ * P64: the steps are the served ones in `sequence_order`; an added step shows
+ * the neutral fallback colour and its own letter.
  */
 export function StepColorLegend({ rows }: { rows: readonly GanttProjectRow[] }): React.JSX.Element | null {
-  const names = React.useMemo(() => {
-    const out = new Map<string, string>();
-    for (const r of rows) for (const st of r.steps) if (!out.has(st.step_id)) out.set(st.step_id, st.step_name);
-    return out;
-  }, [rows]);
-  const workflows = (['PDD', 'OEM'] as const).filter((wf) => STEP_LETTERS.some((l) => names.has(`${wf}-${l}`)));
-  if (workflows.length === 0) return null;
+  const steps = React.useMemo(() => servedStepInfo(rows), [rows]);
+  const groups = servedStepsByWorkflow(steps);
+  if (groups.length === 0) return null;
   return (
     <div className="flex flex-col gap-1" data-testid="gantt-step-legend" role="group" aria-label="Step colours">
-      {workflows.map((wf) => (
+      {groups.map(({ wf, codes }) => (
         <div key={wf} className="flex items-start gap-1">
         <span className="w-9 shrink-0 pt-px text-2xs font-bold text-text" aria-hidden="true">{wf}</span>
         <ul className="flex flex-wrap items-center gap-1" aria-label={`${wf} steps`} data-testid={`gantt-step-legend-${wf.toLowerCase()}`}>
-          {STEP_LETTERS.map((l) => {
-            const code = `${wf}-${l}` as StepCode;
-            const name = names.get(code);
-            if (name === undefined) return null;
-            const c = STEP_COLORS[code];
+          {codes.map((code) => {
+            const name = steps.get(code)?.name ?? code;
+            const c = stepColor(code);
             return (
               <li
                 key={code}
@@ -54,7 +52,7 @@ export function StepColorLegend({ rows }: { rows: readonly GanttProjectRow[] }):
                   className="grid h-3 min-w-3 place-items-center rounded-[3px] px-0.5 text-[0.5625rem] font-extrabold leading-none"
                   style={{ background: c.fill, color: c.ink }}
                 >
-                  {l}
+                  {c.letter}
                 </span>
                 <span className="max-w-32 truncate">{name}</span>
               </li>
@@ -122,6 +120,18 @@ export function GanttLegend({ rows = [] }: { rows?: readonly GanttProjectRow[] }
           n/a
         </span>
         <dt>Skipped step (no lead time)</dt>
+      </div>
+      {/* P63 (ADR 0072): a passed step is a 0-length muted marker, not a bar. */}
+      <div className="flex items-center gap-1.5" data-testid="gantt-legend-passed">
+        <span
+          className="inline-block h-3 w-1.5 rounded-[2px] border border-dashed border-text-subtle"
+          style={{
+            backgroundImage:
+              'repeating-linear-gradient(45deg, hsl(var(--color-text-subtle)) 0 1px, hsl(var(--color-surface-sunken)) 1px 3px)',
+          }}
+          aria-hidden="true"
+        />
+        <dt>{PASSED_STATUS_LABEL} — the project has already moved past this step; books nothing</dt>
       </div>
       <div className="flex items-center gap-1.5">
         <span className="relative inline-block h-3.5 w-1" aria-hidden="true">

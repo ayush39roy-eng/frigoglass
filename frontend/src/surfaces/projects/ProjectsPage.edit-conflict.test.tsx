@@ -76,6 +76,7 @@ function ok(rows: ProjectFilterRow[]): UseQueryResult<ProjectFilterResult> {
 
 function row(id: string, overrides: Partial<ProjectFilterRow> = {}): ProjectFilterRow {
   return {
+    has_leader_schedule: false,
     priority_applicable: true,
     project_id: id,
     project_name: `Project ${id}`,

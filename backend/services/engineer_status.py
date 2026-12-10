@@ -73,6 +73,7 @@ from services.engineer_supply import (
 from services.hub_scope import is_hub_in_scope
 from services.plan_clock import PlanClock
 from services.priority_applicability import effective_priority
+from services.run_row_leaders import books_engineer_filter, row_engineer_spans, split_weekly
 from services.run_step_effort import effort_from, weekly_effort_for_rows
 
 #: A project the engineer leads in one of these statuses is not "open": it
@@ -403,7 +404,8 @@ async def _remaining_design_load(
             await db.execute(
                 select(ScheduleRunProjectStep).where(
                     ScheduleRunProjectStep.schedule_run_id == run.id,
-                    ScheduleRunProjectStep.assigned_engineer_id.in_(list(engineer_ids)),
+                    # ADR 0074 (R65-8): or a leader of one of its segments.
+                    books_engineer_filter(list(engineer_ids)),
                     ScheduleRunProjectStep.skipped.is_(False),
                 )
             )
@@ -413,9 +415,17 @@ async def _remaining_design_load(
         if kinds.get(r.step_template_id) == WorkflowStepKind.DESIGN
     ]
     effort = await weekly_effort_for_rows(db, run, rows)
+    wanted = set(engineer_ids)
     for r in rows:
-        assert r.assigned_engineer_id is not None
-        out[r.assigned_engineer_id] += effort_from(effort.get(r.id, {}), current_week + 1)
+        row_effort = effort.get(r.id, {})
+        if not r.leader_segments:
+            assert r.assigned_engineer_id is not None
+            out[r.assigned_engineer_id] += effort_from(row_effort, current_week + 1)
+            continue
+        # R65-8: each week's effort to that week's leader.
+        for eid, parts in split_weekly(r, row_effort.items()).items():
+            if eid in wanted:
+                out[eid] += effort_from(dict(parts), current_week + 1)
     return out
 
 
@@ -430,9 +440,10 @@ async def active_run_books_after(db: AsyncSession, engineer_id: uuid.UUID, week:
     rows = (
         (
             await db.execute(
-                select(ScheduleRunProjectStep.step_template_id).where(
+                select(ScheduleRunProjectStep).where(
                     ScheduleRunProjectStep.schedule_run_id == run.id,
-                    ScheduleRunProjectStep.assigned_engineer_id == engineer_id,
+                    # ADR 0074 (R65-8): as assignee or segment leader.
+                    books_engineer_filter(engineer_id),
                     ScheduleRunProjectStep.skipped.is_(False),
                     ScheduleRunProjectStep.end_week > week,
                 )
@@ -441,7 +452,11 @@ async def active_run_books_after(db: AsyncSession, engineer_id: uuid.UUID, week:
         .scalars()
         .all()
     )
-    return any(kinds.get(step_id) == WorkflowStepKind.DESIGN for step_id in rows)
+    return any(
+        kinds.get(r.step_template_id) == WorkflowStepKind.DESIGN
+        and any(eid == engineer_id and to > week for eid, _, to in row_engineer_spans(r))
+        for r in rows
+    )
 
 
 def projects_out_of_scope(principal: Principal, projects: Iterable[Project]) -> bool:

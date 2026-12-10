@@ -1117,8 +1117,14 @@
  * whichever reaches WCAG AA 4.5:1 (asserted by `step-colors.test.ts` from these
  * values, both themes). The dark theme only lifts the two hues that fell under
  * 3:1 against the dark surface (slots 7 and 12).
+ *
+ * Slot 0 (P64, ADR 0073 R64-11) is the NEUTRAL FALLBACK: a step a Super Admin
+ * added (O..Z, or any code outside A..N) has no palette slot, so it is drawn in
+ * slate with its own letter. Same AA / 3:1 checks as slots 1..14.
  * ========================================================================= */
 :root {
+  --step-0: 215 16% 47%;
+  --step-ink-0: 0 0% 100%;
   --step-1: 214 79% 49%;
   --step-2: 246 100% 75%;
   --step-3: 175 84% 32%;
@@ -1150,6 +1156,8 @@
 }
 
 .dark {
+  --step-0: 215 20% 65%;
+  --step-ink-0: 222 44% 9%;
   --step-7: 262 83% 62%;
   --step-12: 243 75% 63%;
 }

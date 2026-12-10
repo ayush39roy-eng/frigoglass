@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 import { PIN_BLOCK_REASON_COPY } from '../api/step-pins-api';
 import type { GanttProjectRow, GanttStepRow } from '../api/types';
 import { useStepPinEdit } from '../hooks/use-step-pin-edit';
+import { PASSED_SHORT_LABEL, PASSED_STEP_TEXT } from '../lib/passed-step';
 import { pinDraftProblem, pinKey, pinRunState, shownPair } from '../lib/step-pin-drafts';
 
 /** Width the pin inputs add to the Timeline's name column, px. */
@@ -58,6 +59,23 @@ export function StepPinCell({ project, step }: { project: GanttProjectRow; step:
 
   const key = pinKey(project.project_id, step.step_id);
   const draft = edit.drafts.get(key);
+  // P63 (ADR 0072, API_CONTRACT_P63 §2): a passed step's run row is a 0-length
+  // marker — its week boxes would show the marker week as if it were a span, so
+  // the word "Passed" replaces them (unless a pin is typed or stored on it).
+  if (step.passed && draft === undefined && step.manual_start_week == null && step.manual_end_week == null) {
+    return (
+      <div
+        className="flex h-5 shrink-0 items-center justify-center rounded-[4px] border border-dashed border-border-strong px-1 text-[0.625rem] italic text-text-muted"
+        style={{ width: 74 }}
+        title={PASSED_STEP_TEXT}
+        data-testid="step-pin-passed"
+        data-step={step.step_id}
+      >
+        {PASSED_SHORT_LABEL}
+        <span className="sr-only">{`: ${step.step_name} — ${PASSED_STEP_TEXT}`}</span>
+      </div>
+    );
+  }
   const pair = shownPair(step, draft);
   const problem = draft ? pinDraftProblem(pair, edit.minWeek, edit.maxWeek) : null;
   const serverError = edit.serverErrors.get(key) ?? null;

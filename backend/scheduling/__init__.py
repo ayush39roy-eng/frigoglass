@@ -65,6 +65,7 @@ from scheduling.demand import (
     check_i33_step_exclusion,
     check_i34_excluded_not_done,
     compute_demand_load,
+    live_passed_step_ids,
     live_step_lab_load_weeks,
 )
 from scheduling.effort_split import (
@@ -111,12 +112,22 @@ from scheduling.invariants import (
     without_spare_capacity_projects,
     without_waits,
 )
+from scheduling.leaders import LeaderTimeline, without_leader_schedules
 from scheduling.monte_carlo import (
     DeliveryForecast,
     PerturbationParams,
     ProjectDeliveryForecast,
     forecast_delivery,
     format_forecast,
+)
+from scheduling.passed import (
+    PASSED_EXCLUDED_PROJECT_STATUSES,
+    PassedStepRow,
+    passed_step_ids,
+    passing_step_ids,
+    project_passed_step_ids,
+    step_pass_on_ends,
+    step_start_offsets,
 )
 from scheduling.solver_comparison import (
     FieldDivergence,
@@ -143,6 +154,7 @@ from scheduling.types import (
     CategoryInput,
     ChamberInput,
     EngineerInput,
+    LeaderSpan,
     LeadTime,
     ProjectInput,
     ProjectScheduleOutcome,
@@ -239,6 +251,7 @@ from scheduling.workflow import (
     row_held_weeks,
     row_lab_hold_weeks,
     row_lab_load_weeks,
+    signed_gap_weeks,
     step_effective_weeks,
     template_lab_hold_rows,
     unconstrained_end_week,
@@ -367,6 +380,16 @@ __all__ = [
     "in_effort_split",
     "is_partial_room",
     "live_step_lab_load_weeks",
+    # ADR 0072 (P63): passed steps.
+    "PASSED_EXCLUDED_PROJECT_STATUSES",
+    "PassedStepRow",
+    "live_passed_step_ids",
+    "passed_step_ids",
+    "passing_step_ids",
+    "project_passed_step_ids",
+    "signed_gap_weeks",
+    "step_pass_on_ends",
+    "step_start_offsets",
     "outside_lab_split",
     "partial_room_zero_length_skips",
     "row_held_weeks",
@@ -398,7 +421,10 @@ __all__ = [
     "without_waits",
     # P40 (ADR 0054, R40-12): manual step pins.
     "PinWindow",
+    "LeaderSpan",
+    "LeaderTimeline",
     "StepPinInput",
+    "without_leader_schedules",
     "canonical_schedule_output_asdict",
     "check_pin_load_neutrality",
     "pin_window",

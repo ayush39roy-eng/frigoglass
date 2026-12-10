@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Lock, RotateCw, TriangleAlert } from 'lucide-react';
+import { Link } from 'react-router-dom';
 
 import { WeekText } from '@/components/shared/week-text';
 import { Button } from '@/components/ui/button';
@@ -8,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ProjectStatusBadge } from '@/components/shared/project-status-badge';
 import type { Hub } from '@/lib/api/reference';
+import { LEADER_SCHEDULE_LOCK_HINT } from '@/lib/api/project-leaders';
 import { isStatusOptionLocked, statusOptionLabel, useIsSuperAdmin } from '@/lib/auth/super-admin';
 
 import { hubPickerLabel } from '@/lib/hub-labels';
@@ -66,6 +68,7 @@ export function RegisterPopupSection({
   endWeek,
   errors,
   projectLock = null,
+  leaderSchedule = null,
 }: {
   base: PopupBase;
   draft: PopupDraft;
@@ -80,6 +83,9 @@ export function RegisterPopupSection({
   errors: readonly RegisterEditError[];
   /** The served project's lock on its steps (frozen / closed), or null. */
   projectLock?: string | null;
+  /** P65 (ADR 0074, R65-1): set when the project has a leader schedule; the
+   *  single leader is then locked and links to the project's Leaders section. */
+  leaderSchedule?: { href: string } | null;
 }): React.JSX.Element {
   const values = popupValues(base, draft);
   const changed = (f: PopupScalarField): boolean => popupFieldChanged(base, draft, f);
@@ -229,11 +235,28 @@ export function RegisterPopupSection({
           </NativeSelect>
         </PopupField>
 
-        <PopupField label="Leader" htmlFor="reg-popup-leader" error={errorText('leader_engineer_id')} errorId={errId('leader_engineer_id')} changed={changed('leader_engineer_id')}>
+        <PopupField
+          label="Leader"
+          htmlFor="reg-popup-leader"
+          error={errorText('leader_engineer_id')}
+          errorId={errId('leader_engineer_id')}
+          changed={changed('leader_engineer_id')}
+          hint={
+            leaderSchedule ? (
+              <span data-testid="popup-leader-schedule-lock">
+                {LEADER_SCHEDULE_LOCK_HINT}.{' '}
+                <Link to={leaderSchedule.href} className="font-medium text-primary underline-offset-2 hover:underline">
+                  See the leaders
+                </Link>
+              </span>
+            ) : undefined
+          }
+        >
           <NativeSelect
             id="reg-popup-leader"
             wrapperClassName="h-8"
             className="h-8 text-sm"
+            disabled={leaderSchedule !== null}
             value={values.leader_engineer_id ?? ''}
             aria-busy={engineers.isPending && values.hub_id ? true : undefined}
             aria-invalid={errorText('leader_engineer_id') ? true : undefined}

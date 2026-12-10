@@ -51,7 +51,9 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.properties import Outline, PageSetupProperties
 
+import domain_constants as dc
 from scheduling.weeks import PLAN_YEAR_WEEKS, week_of_year, year_end, year_of
+from services.passed_steps import PASSED_STATUS_LABEL
 from services.priority_applicability import (
     PRIORITY_NOT_APPLICABLE_LABEL,
     effective_priority,
@@ -350,6 +352,8 @@ class GanttStepBar:
     resource: str | None = None
     skipped: bool = False
     pinned: bool = False
+    #: ADR 0072 (R63-3): a passed step — no bar, labelled "Passed (not recorded)".
+    passed: bool = False
 
 
 @dataclass
@@ -379,7 +383,7 @@ class GanttProjectBar:
         weeks = [
             (s.start, s.end)
             for s in self.steps
-            if not s.skipped and s.start is not None and s.end is not None
+            if not s.skipped and not s.passed and s.start is not None and s.end is not None
         ]
         if not weeks:
             return None, None
@@ -423,21 +427,29 @@ STEP_PALETTE_HEX: Final[tuple[str, ...]] = (
 #: Slots (1-based) whose label ink is white; the others are slate-900.
 _WHITE_INK_SLOTS: Final[frozenset[int]] = frozenset({1, 6, 7, 8, 11, 12})
 _DARK_INK = "0F172A"
-_STEP_LETTERS = "ABCDEFGHIJKLMN"
-_STEP_CODE_RE = re.compile(r"^(PDD|OEM)-([A-N])$")
+_STEP_LETTERS = dc.SEEDED_STEP_LETTERS
+#: ADR 0073 (R64-2): steps A–Z; O–Z are added steps.
+_STEP_CODE_RE = re.compile(r"^(PDD|OEM)-([A-Z])$")
+#: ADR 0073 (R64-11): the neutral fallback colour of an added step (O–Z),
+#: which has no fixed palette slot (slate-400, dark label ink).
+ADDED_STEP_HEX: Final[str] = "94A3B8"
 
 
-def step_slot(step_id: str, sequence_order: int) -> int:
-    """1..14: the palette slot of a step (by its letter; else its order)."""
+def step_slot(step_id: str, sequence_order: int) -> int | None:
+    """1..14: the palette slot of a seeded step (by its letter; else its
+    order). None for an added step (O–Z, ADR 0073): it takes the fallback
+    colour `ADDED_STEP_HEX`."""
 
     m = _STEP_CODE_RE.match(step_id)
     if m:
-        return _STEP_LETTERS.index(m.group(2)) + 1
+        letter = m.group(2)
+        return _STEP_LETTERS.index(letter) + 1 if letter in _STEP_LETTERS else None
     return min(14, max(1, sequence_order))
 
 
 def step_colour(step_id: str, sequence_order: int) -> str:
-    return STEP_PALETTE_HEX[step_slot(step_id, sequence_order) - 1]
+    slot = step_slot(step_id, sequence_order)
+    return ADDED_STEP_HEX if slot is None else STEP_PALETTE_HEX[slot - 1]
 
 
 def step_ink(step_id: str, sequence_order: int) -> str:
@@ -448,7 +460,9 @@ def step_letter(step_id: str, sequence_order: int) -> str:
     m = _STEP_CODE_RE.match(step_id)
     if m:
         return m.group(2)
-    return _STEP_LETTERS[step_slot(step_id, sequence_order) - 1]
+    slot = step_slot(step_id, sequence_order)
+    assert slot is not None  # only an `(PDD|OEM)-[A-Z]` id has no slot
+    return _STEP_LETTERS[slot - 1]
 
 
 #: Outcome key -> (default text, text colour).
@@ -1159,9 +1173,12 @@ def _step_line(ws: Any, p: GanttProjectBar, st: GanttStepBar, styler: _WeekStyle
         label += " (pinned)"
     if st.skipped:
         label += " (skipped)"
+    elif st.passed:
+        label += f" ({PASSED_STATUS_LABEL})"
+    blank = st.skipped or st.passed
     drawn = (
         (st.start, st.end)
-        if not st.skipped and st.start is not None and st.end is not None
+        if not blank and st.start is not None and st.end is not None
         else None
     )
     colour_hex = step_colour(st.step_id, st.sequence_order)
@@ -1177,13 +1194,13 @@ def _step_line(ws: Any, p: GanttProjectBar, st: GanttStepBar, styler: _WeekStyle
         _text(ws, st.resource or "", font=_BODY),
         _cell(
             ws,
-            None if st.skipped else st.start,
+            None if blank else st.start,
             font=_BODY,
             number_format=_week_format(st.start),
         ),
         _cell(
             ws,
-            None if st.skipped else st.end,
+            None if blank else st.end,
             font=_BODY,
             number_format=_week_format(st.end),
         ),
@@ -1415,6 +1432,7 @@ __all__ = [
     "KIND_LABELS",
     "OUTCOME_STYLES",
     "SECTION",
+    "ADDED_STEP_HEX",
     "STEP_PALETTE_HEX",
     "TABLE_HEADER_ROW",
     "GanttChart",

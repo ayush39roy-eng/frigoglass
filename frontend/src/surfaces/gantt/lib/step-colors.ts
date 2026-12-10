@@ -8,8 +8,15 @@
  *
  * Pure presentation: a colour is chosen from the served step code, never from a
  * computed value.
+ *
+ * P64 (ADR 0073, R64-11): a Super Admin may add steps O..Z to a workflow. Those
+ * (and any other code outside A..N) take ONE neutral fallback colour, slot 0
+ * (`--step-0` / `--step-ink-0`), and show their own letter. Lists of steps are
+ * never built from {@link STEP_LETTERS}: they come from the served steps in
+ * `sequence_order`.
  */
 
+/** The 14 workbook steps that own a palette slot. Not the list of steps. */
 export const STEP_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'] as const;
 export type StepLetter = (typeof STEP_LETTERS)[number];
 export type StepCode = `PDD-${StepLetter}` | `OEM-${StepLetter}`;
@@ -34,17 +41,20 @@ export const STEP_PALETTE_HEX = [
 ] as const;
 
 export interface StepColor {
-  /** 1..14: the `--step-N` slot. */
+  /** 1..14: the `--step-N` slot; 0 = the neutral fallback (added steps, P64). */
   slot: number;
   /** Bar fill, e.g. `hsl(var(--step-5))`. */
   fill: string;
   /** Label text on the fill (white or dark, AA 4.5:1). */
   ink: string;
   /** The step letter shown inside wide bars and in the legend. */
-  letter: StepLetter;
+  letter: string;
 }
 
-function entry(letter: StepLetter, index: number): StepColor {
+/** P64: the neutral slot every step outside A..N shares. */
+export const FALLBACK_STEP_SLOT = 0;
+
+function entry(letter: string, index: number): StepColor {
   const slot = index + 1;
   return {
     slot,
@@ -63,14 +73,41 @@ export function isStepCode(code: string): code is StepCode {
   return Object.prototype.hasOwnProperty.call(STEP_COLORS, code);
 }
 
+/** The letter of a step id (`PDD-O` → `O`); the whole code when it has no `-`. */
+export function stepLetter(code: string): string {
+  const i = code.lastIndexOf('-');
+  return i >= 0 ? code.slice(i + 1) : code;
+}
+
 /**
- * The colour of a served step. A code outside the two templates (not expected)
- * falls back to its served `sequence_order` slot, so it still gets a colour.
+ * The colour of a served step. P64 (ADR 0073): a code outside A..N — a step a
+ * Super Admin added (O..Z) — takes the neutral fallback slot 0 and keeps its own
+ * letter. Never the slot of another step, so an added step is never mistaken
+ * for a workbook one. (`sequenceOrder` is accepted for call-site compatibility
+ * and no longer picks a slot.)
  */
-export function stepColor(code: string, sequenceOrder?: number): StepColor {
+export function stepColor(code: string, _sequenceOrder?: number): StepColor {
   if (isStepCode(code)) return STEP_COLORS[code];
-  const index = Math.min(13, Math.max(0, (sequenceOrder ?? 1) - 1));
-  return entry(STEP_LETTERS[index] ?? 'A', index);
+  return entry(stepLetter(code), FALLBACK_STEP_SLOT - 1);
+}
+
+/**
+ * P64: a sort key for step codes when no served `sequence_order` is at hand
+ * (the load strip's `by_step`): the workflow (PDD first), then A..N by slot,
+ * then added steps by letter.
+ */
+export function stepCodeSortKey(code: string): [number, number, string] {
+  const wf = code.startsWith('OEM') ? 1 : 0;
+  const slot = isStepCode(code) ? STEP_COLORS[code].slot : 100;
+  return [wf, slot, stepLetter(code)];
+}
+
+export function compareStepCodes(a: string, b: string): number {
+  const [wa, sa, la] = stepCodeSortKey(a);
+  const [wb, sb, lb] = stepCodeSortKey(b);
+  if (wa !== wb) return wa - wb;
+  if (sa !== sb) return sa - sb;
+  return la.localeCompare(lb) || a.localeCompare(b);
 }
 
 /** `hsl(var(--step-N) / a)` — a tint of the step colour. */

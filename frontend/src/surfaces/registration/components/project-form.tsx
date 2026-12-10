@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useForm, useWatch } from 'react-hook-form';
+import { Link } from 'react-router-dom';
 import { zodResolver } from '@hookform/resolvers/zod';
 
 import { Button } from '@/components/ui/button';
@@ -31,6 +32,7 @@ import { ScoringTagsField } from '@/components/shared/scoring-tags';
 import { canonicalScoringTags } from '@/lib/scoring-tags';
 import { ApiError } from '@/lib/api/client';
 import { apiErrorMessage } from '@/lib/api/error-messages';
+import { LEADER_SCHEDULE_LOCK_HINT, leadersSectionHref } from '@/lib/api/project-leaders';
 import { useCategoriesForHub, type Hub } from '@/lib/api/reference';
 import { useCategoryCatalogSnapshot } from '@/lib/category-catalog';
 import { hubPickerLabel } from '@/lib/hub-labels';
@@ -262,6 +264,10 @@ export function ProjectForm({
   const [scoringTags, setScoringTags] = React.useState<ScoringTag[]>(initialTags);
 
   const engineersQuery = useEngineerOptions(hubId || undefined);
+  // P65 (ADR 0074, R65-1): a project with a leader schedule (served
+  // `has_leader_schedule`) gets its leader from it; the single-leader picker is
+  // locked (the server 422s LEADER_SCHEDULE_SET).
+  const leaderLocked = mode === 'edit' && project?.has_leader_schedule === true;
   // P29: the served `leader_is_provisional` describes the SAVED leader only, so
   // the badge goes as soon as another leader is picked (the server clears it on save).
   const provisionalLeader =
@@ -550,7 +556,14 @@ export function ProjectForm({
               error={requiredError('leader_engineer_id')}
               // P29 (ADR 0042 §7): the served flag, while the saved leader is still selected.
               hint={
-                provisionalLeader ? (
+                leaderLocked && project ? (
+                  <span data-testid="reg-leader-schedule-lock">
+                    {LEADER_SCHEDULE_LOCK_HINT}.{' '}
+                    <Link to={leadersSectionHref(project.id)} className="font-medium text-primary underline-offset-2 hover:underline">
+                      See the leaders
+                    </Link>
+                  </span>
+                ) : provisionalLeader ? (
                   <span className="inline-flex flex-wrap items-center gap-1.5" data-testid="reg-leader-provisional">
                     <ProvisionalLeaderBadge />
                     <span aria-hidden="true">{PROVISIONAL_LEADER_NOTE}</span>
@@ -558,7 +571,7 @@ export function ProjectForm({
                 ) : undefined
               }
             >
-              <Select value={leaderId} onValueChange={setLeaderId} disabled={!hubId}>
+              <Select value={leaderId} onValueChange={setLeaderId} disabled={!hubId || leaderLocked}>
                 <SelectTrigger
                   id="reg-leader"
                   className="h-8"

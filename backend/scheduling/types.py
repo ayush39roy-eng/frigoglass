@@ -69,11 +69,13 @@ class WorkflowStepTemplate:
     """
 
     workflow_id: str  # "PDD" | "OEM"
-    step_id: str  # "PDD-A".."PDD-N" / "OEM-A".."OEM-N"
+    # "PDD-A".."PDD-N" / "OEM-A".."OEM-N" seeded; ADR 0073 (R64-2): a Super
+    # Admin may add "PDD-O".."PDD-Z" / "OEM-O".."OEM-Z" (14..26 steps).
+    step_id: str
     code: str  # "MKTG_BRF", ...
     name: str
     kind: str  # "design" | "lab" | "elapsed"
-    sequence_order: int  # 1..14
+    sequence_order: int  # 1..26 (ADR 0073 R64-2; 1..14 when nothing was added)
     predecessor_ids: tuple[str, ...]  # same-workflow step_ids
 
 
@@ -132,7 +134,8 @@ _OEM_STEPS: tuple[tuple[str, str, str, str], ...] = (
     ("OEM-N", "COMM", "Commercialization", "elapsed"),
 )
 
-# DOMAIN_RULES.md "Lead times" table, verbatim: workflow -> category -> 14 weeks (A..N).
+# DOMAIN_RULES.md "Lead times" table, verbatim: workflow -> category -> one value per
+# seeded step (A..N). Added steps (ADR 0073) are never seeded here.
 _LEAD_TIME_ROWS: tuple[tuple[str, str, tuple[int, ...]], ...] = (
     ("PDD", "A+", (1, 8, 4, 1, 6, 6, 2, 6, 2, 1, 2, 3, 1, 1)),  # Σ 44
     ("PDD", "A", (1, 4, 4, 1, 6, 4, 2, 6, 2, 1, 2, 3, 1, 1)),  # Σ 38
@@ -166,7 +169,8 @@ def _chain(
 
 
 def default_workflow_templates() -> tuple[WorkflowStepTemplate, ...]:
-    """Both workflows (28 rows) with the seeded strict-chain predecessors
+    """Both seeded workflows (28 rows; ADR 0073 steps O..Z are runtime-added
+    and never part of this default) with the seeded strict-chain predecessors
     (`X-B <- X-A`, `X-C <- X-B`, …), per DOMAIN_RULES.md "Precedence".
     """
 
@@ -203,7 +207,7 @@ def default_lead_times() -> tuple[LeadTime, ...]:
     out: list[LeadTime] = []
     for workflow_id, category, weeks in _LEAD_TIME_ROWS:
         step_rows = steps_by_wf[workflow_id]
-        assert len(weeks) == len(step_rows) == 14
+        assert len(weeks) == len(step_rows)
         for (step_id, _code, _name, _kind), w in zip(step_rows, weeks, strict=True):
             out.append(
                 LeadTime(workflow_id=workflow_id, category=category, step_id=step_id, weeks=w)
@@ -242,6 +246,14 @@ class EngineerInput:
     allowed_categories: tuple[str, ...]
     fte: float = 1.0
     counts_in_capacity: bool = True
+    # ADR 0074 (P65, R65-5 "supplies at w"): absolute week ranges `(a, b)`
+    # (inclusive, `b = None` open-ended) in which this engineer does not
+    # supply (deactivated: the deactivation week `d` still counts as worked,
+    # so a deactivation in `d` is `(d + 1, r or None)`). Read ONLY for a
+    # project with a leader schedule; every single-leader project books its
+    # leader exactly as before (R65-4). Omitted from the canonical / hashed
+    # form when empty, so every pre-P65 hash and golden file is unchanged.
+    inactive_weeks: tuple[tuple[int, int | None], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -339,6 +351,22 @@ class StepTimingInput:
     wait_weeks: int = 0  # P33 (ADR 0046 §4, R33-4): 0..104, 0 = no wait
     lead_weeks: int | None = None  # P33 (R33-1): 0..104, None = the input's lead-time table
     lab_hold_weeks: int | None = None  # P62 (ADR 0071): 0..104, None = full length
+
+
+@dataclass(frozen=True)
+class LeaderSpan:
+    """ADR 0074 (P65, R65-2): one row of a project's leader schedule.
+
+    `engineer_id` leads the project in absolute weeks `from_week ..
+    to_week` (inclusive); `to_week = None` is open-ended (last row only).
+    Rows are sorted by `from_week` and never overlap; gaps are allowed (a
+    week no row covers has no leader and cannot host design work). The
+    stored `time_pct` is not scheduled (R65-7, OQ #128) and is not part of
+    the engine input."""
+
+    engineer_id: str
+    from_week: int
+    to_week: int | None
 
 
 @dataclass(frozen=True)
@@ -451,6 +479,13 @@ class ProjectInput:
     # from the canonical / hashed form at `None`, so every pre-P53 hash and
     # golden file is byte-identical.
     actual_end_week: int | None = None
+    # ADR 0074 (P65, R65-4 / R65-5): the leader schedule. `()` = no schedule:
+    # the project is scheduled from `leader_engineer_id` exactly as before
+    # (omitted from the canonical / hashed form, so every pre-P65 hash and
+    # golden file is byte-identical). Non-empty: every design week books the
+    # leader whose row covers it (`scheduling.leaders`), and
+    # `leader_engineer_id` is only the current leader (R65-3, demand R65-10).
+    leader_schedule: tuple[LeaderSpan, ...] = ()
 
     def __post_init__(self) -> None:
         if self.capacity_hub == "":
@@ -507,6 +542,25 @@ class StepSchedule:
     # every serialised / hashed form at None
     # (`workflow.canonical_schedule_output_asdict`).
     lab_hold_weeks: int | None = None
+    # ADR 0072 (P63, R63-2 / I68): True exactly on the row of a passed step (a
+    # Not Started step a later started step has moved beyond,
+    # `scheduling.passed`). Such a row books nothing: `duration_weeks = 0`,
+    # `start_week == end_week ==` the marker week (the smallest
+    # `actual_start_week` of the started steps that pass it), no engineer,
+    # chamber or hold, `skipped` False. Omitted from every serialised /
+    # hashed form at False (`workflow.canonical_schedule_output_asdict`).
+    passed: bool = False
+    # ADR 0074 (P65, R65-8 / I70): on a design row of a project with a leader
+    # schedule, the leader per week of the span as maximal runs
+    # `(engineer_id, from_week, to_week)` (inclusive), weeks no row covers
+    # omitted. `None` when the whole span has one leader, who is then
+    # `assigned_engineer_id` (= leader(start)); always `None` without a
+    # schedule. Omitted from every serialised / hashed form at None.
+    leader_segments: tuple[tuple[str, int, int], ...] | None = None
+    # ADR 0074 (R65-9): True on a design row that occupies a week no leader
+    # covers (a frozen project's gap week, a fixed placement across a gap);
+    # that week books nobody. Omitted from every serialised form at False.
+    no_leader: bool = False
 
 
 @dataclass(frozen=True)

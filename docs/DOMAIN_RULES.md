@@ -2316,3 +2316,140 @@ grep at P62-T04; a reader found later is a defect against I66.
   - On a category-C project, a PDD-J / PDD-L that is not reached is skipped, and nothing (an
     override, a figure, a hold) revives it.
   - With every hold NULL, splits and skips are byte-identical to before ADR 0071 (I8 / I14).
+
+## Passed steps (ADR 0072, owner 2026-11-25)
+
+A step the project has already moved beyond is not scheduled again. Binding for P63.
+
+- **R63-1 Definition.**
+  - `off(p,s)` = the step's start week in the project's own unconstrained timeline. This is the
+    same computation as `unconstrained_end_week`: week 0, the project's own `eff` lengths and
+    effective gaps, skipped steps length 0, no capacity.
+  - A step X of project p is **passed** ⟺ all of the following hold:
+    - p is not frozen and is not Cancelled / Commercialized;
+    - X is not skipped and its stage is Not Started;
+    - some step S has `sequence_order(S) > sequence_order(X)`, S is not skipped, stage(S) ∈
+      {In Progress, Blocked, Done}, and `off(p,S) ≥ end(p,X)`.
+  - `end(p,X)` is X's pass-on end in the same timeline: `G(X) = max(off(X) + eff(X), G(pred))`
+    (ADR 0043).
+  - Rationale (amended 2026-11-25 at P63-T02): S passes X only if, in the project's own plan, S
+    starts once X would have finished. A step that may still run in parallel through a negative
+    gap is never passed. Hosted B (4-week H; I gap −4; J gap −2; K gap −1) gives start offsets
+    H 0, I 0, J 2, K 3, so a started J passes neither H nor I.
+- **R63-2 Scheduling.**
+  - A passed step books nothing: no engineer, no chamber, no hold.
+  - Its `remaining` is 0, and it is complete for precedence.
+  - Its successors are gated on the later of two things: the marker week below, and the release
+    the passed step would receive from its own predecessors. Like a skipped step, it passes its
+    upstream release on, so a successor never starts before still-running upstream work ends.
+    (Amended 2026-11-25 at P63-T05.)
+  - Run row: `passed = true`, `duration_weeks = 0`. Start = end = the marker week, which is the
+    smallest `actual_start_week` among the started steps that pass it. Engineer, chamber and
+    `lab_hold_weeks` are NULL.
+- **R63-3 Readers.**
+  - Demand / I25: remaining 0.
+  - I12 progress weight: counts as complete.
+  - Capacity, utilisation, lab load: nothing.
+  - `live_current_step_id` / Register current step: passed steps are skipped over.
+  - Gantt step rows serve `passed: bool`.
+  - Exports: status "Passed (not recorded)".
+- **R63-4 Nothing is written.** The stage row stays Not Started. A check-in, stage edit or
+  current-step move on a passed step works as today; once it leaves Not Started it is no longer
+  passed.
+- **R63-5 Parity.** Greedy, CP-SAT, Monte Carlo, What-if and plan import apply R63-1 / R63-2
+  identically (I58).
+- **R63-6 Current-step reset covers skipped steps.** Moving the current step to C resets to Not
+  Started every started step after C, **including excluded / skipped ones**. Without this, a later
+  re-include brings back progress that is ahead of C. A skipped step is only ever reset by this
+  move; it is never written Done or In Progress (R35-4 still holds for that). Amends I34: the
+  "byte-equal between exclude and re-include" clause has this one exception. The reset is listed
+  in the same `project.current_step_set` audit row.
+- **R63-7 One-off data fix** (owner 2026-11-25, "Reset TF-2 to Not Started"). Migration p72a sets
+  26-S0596-14 / PDD-K to Not Started (percent 0, actual weeks NULL, override NULL).
+  - It applies only if the stage is still In Progress with `actual_start_week = 41` and PDD-B is
+    still In Progress; otherwise it does nothing.
+  - It writes one `project_stage.update` audit row (reason `adr_0072_data_fix`), marks the plan
+    stale and starts no run.
+  - It is the only hosted progress row written by P63.
+  - Like any stage status change (ADR 0041 R3/R6, I26), it then re-derives that one project's
+    effort split when the project has a figure or stored effort. This writes `effort_weeks` on its
+    step rows plus one `project.effort_rederived` audit row. (Added at the P63 gate, security
+    finding S1.)
+- **R63-8 Determinism.** "Passed" is derived from the existing input; there is no new input
+  field. Input without a passed step is byte-identical, so the golden files are unchanged.
+
+### Invariant
+
+- **I68 (passed steps):** in every run, a step is `passed` ⟺ R63-1 holds on the run input.
+  - A passed row has `duration_weeks = 0`, no engineer, no chamber and no capacity use, and its
+    start = end = the marker week.
+  - No non-passed, not-started row of a non-frozen project starts before its non-passed
+    predecessors end (I1 unchanged for non-passed rows).
+  - No surface counts a passed row's length, load or remaining effort.
+
+## Added workflow steps (ADR 0073, owner 2026-12-10)
+
+A Super Admin can add a step to the `PDD` or `OEM` workflow. A workflow then has 14 to 26 steps. Steps A–N and every rule written against a named step (lab hold J/L, passed-step groups, category C, the import columns) are unchanged.
+
+### Rules
+
+- **R64-1 (who).** `POST /workflow-settings/steps/{workflow_id}` is Super Admin only. Any other role gets 403. The action is audit-logged (`workflow_step.add`).
+- **R64-2 (id).** The new id is `{workflow}-{letter}`, using the next unused letter after the workflow's highest one (O, P, … Z). After Z the server returns 422 `STEP_LIMIT`. Ids are never reused. Every step-id pattern accepts `[A-Z]`. `sequence_order` is 1..26.
+- **R64-3 (fields).**
+  - `name`: 1..200 characters, trimmed, unique within the workflow (case-insensitive); otherwise 422 `DUPLICATE_STEP_NAME`.
+  - `code`: optional, `^[A-Z][A-Z0-9_]{0,29}$`, derived from the name when omitted.
+  - `kind`: `design` / `lab` / `elapsed`.
+  - `insert_after_step_id`: a step of the same workflow.
+  - `predecessor_ids`: default `[insert_after_step_id]`.
+  - `successor_ids`: default = every step whose predecessors include `insert_after_step_id`.
+  - `weeks_by_category`: every category code → 0..104, default 0. When `kind = lab`, it also takes `lab_hold_weeks_by_category`, values NULL / 0..weeks, default NULL.
+- **R64-4 (position).** The step takes `sequence_order = after.sequence_order + 1`. Every later step of the template, and of each project's copies, shifts by +1 in the same transaction. Relative order is unchanged.
+- **R64-5 (precedence).** The new step's predecessors are `predecessor_ids`. Each successor keeps its own predecessors and gains the new step. The usual rules apply, checked over the resulting DAG: no cycles (422 `CYCLE`), no self-reference, no cross-workflow reference, and a successor may not also be a predecessor.
+- **R64-6 (template rows).**
+  - One `workflow_lead_times` row per category: `weeks` from the request, `gap_weeks = 0`, `effort_weight_weeks = 0`, `lab_hold_weeks` as given.
+  - The split weight is 0 and immutable, so the added step is never part of the R2 effort split (R64-8).
+- **R64-7 (existing projects).** Every existing project of the workflow, in any status, gets its own copy of the step:
+  - Not Started, `plan_weeks = 0`, `plan_gap_weeks = 0`, `duration_weeks = 0`, `plan_lab_hold_weeks = NULL`, not excluded, no actuals.
+  - Rows are only inserted. No existing step's progress, length, gap, actual or manual week is written, except the R64-4 `sequence_order` shift.
+  - Every schedulable project of the workflow is marked `schedule_stale`. No run is dispatched.
+- **R64-8 (new copies).** Registration, a category change and a template apply copy the added step like any other step: `plan_weeks` = category weeks. Because an added step is outside the effort split, a typed effort figure never zeroes or resizes it. Its effective duration is its own length (`plan_weeks`, or a manual length), whether or not the project has a figure.
+- **R64-9 (scheduling).** The scheduler treats an added step like any step of its kind: it books the leader (`design`, stretched by FTE), a chamber in the lab region whose `allowed_stages` include it (`lab`; no chamber accepts it until a Super Admin ticks it, so a lab step with weeks > 0 and no chamber is LEFT_OUT `no_chamber` exactly as today), or nothing (`elapsed`). At 0 weeks it is skipped: `start = end = max(predecessor end)`.
+- **R64-10 (passed steps).** An added step takes part in ADR 0072 like any step. A skipped (0-week) step is never "passed".
+- **R64-11 (readers).** Every surface that lists steps (Workflow Settings, the template editor, the Matrix, the Gantt and its filters and legend, the Register, the Workspace, exports) shows added steps in `sequence_order`. An added step with no fixed colour takes a neutral fallback colour. The Excel plan import and the import format keep their 14 columns, so an added step is not imported.
+- **R64-12 (no removal).** An added step cannot be removed in this release (OQ #127). Setting its weeks to 0 neutralises it.
+
+### Invariant
+
+- **I69.** Adding a step with the default predecessors/successors and 0 weeks for every category leaves every existing project's schedule unchanged: the same start/end, engineer and chamber per pre-existing step, and the same completion week. The new step is skipped at `max(predecessor end)`. Non-default predecessors/successors may move plans. The add dialog warns about this.
+
+## Several leaders by week range (ADR 0074, owner 2026-12-10)
+
+Weeks are absolute week-line indices, the same scale as `actual_start_week` and run rows (ADR 0063).
+
+### Rules
+
+- **R65-1 (who).** Only a Super Admin can write a project's leader schedule: `PUT /projects/{id}/leaders`, which replaces the whole list. It carries the usual `base` field-conflict check (ADR 0059) and is audit-logged (`project.leaders`). Admins and other roles can read it. The single-leader edit (`leader_engineer_id` on registration / PATCH / deactivation popup) is unchanged for a project **without** a schedule. On a project **with** one it returns 422 `LEADER_SCHEDULE_SET` ("edit the leader schedule").
+- **R65-2 (shape).** The schedule is 0..8 rows of `{engineer_id, from_week, to_week | null, time_pct}`:
+  - `from_week ≤ to_week`; `null` means open-ended, and only on the last row.
+  - Rows are sorted by `from_week` and must not overlap (422 `LEADER_RANGES_OVERLAP`).
+  - `time_pct` is 1..100, default 100.
+  - The engineer must exist and be active (422 `LEADER_INACTIVE`, as R38).
+  - The same engineer may appear in several rows.
+  - An empty list removes the schedule, and the project goes back to its single leader.
+- **R65-3 (current leader).** When a schedule is saved, `leader_engineer_id` is set to the row covering the current week. If none covers it, the next row to start; if none starts later, the last row. `leader_is_provisional = false`. One `project_leader_history` row is written when the current leader changes (R38-6).
+- **R65-4 (no schedule = today).** A project with no schedule rows is scheduled exactly as before, from `leader_engineer_id`.
+- **R65-5 (booking).** For a project with a schedule, `leader(w)` is the engineer of the row covering week `w`, or none. A design step placed at start `s` occupies weeks `s, s+1, …`. Week `w` is usable only if `leader(w)` exists, is free at `w` (I1), and supplies at `w` (active, not past their deactivation week). The step's effort `d` is done at the first `e` where `Σ_{w=s..e} fte(leader(w)) ≥ d`, using exact decimals. With one leader this is `ceil(d / fte)`, so ADR 0032 is unchanged.
+  - The span is contiguous (no preemption). A start `s` whose span would hit an unusable week is rejected, and the walk tries `s+1`.
+  - If no start works before the horizon: LEFT_OUT, reason `no_leader` when no row covers the remaining weeks, otherwise the usual horizon reason.
+- **R65-6 (FTE ≤ 0).** A covering leader with FTE ≤ 0 makes that week unusable. If every row's leader has FTE ≤ 0 and design work is left, the result is `data_error` (ADR 0032).
+- **R65-7 (time %).** `time_pct` is stored, shown and exported. **It does not change scheduling**: each leader works 100% and one design step at a time (I1). OQ #128 covers making it schedule.
+- **R65-8 (run rows).** A design run row's `engineer_id` is `leader(start)`. When a span crosses a handover, the row also stores `leader_segments: [{engineer_id, from_week, to_week}]`; otherwise this is NULL. Load and capacity per engineer per week count the segment's leader, never the start leader for the whole span. *(P65-R01, gate ruling 2026-12-10)* Each segment stores its leader's FTE at run time. On a Not Started row or an In Progress tail of a non-frozen project, a handover row's weekly effort is that week's leader FTE, with the remainder on the last week, so the row still sums to `duration_weeks`. No week books more than its leader's FTE. Frozen, Done and pinned rows keep the even spread (I10).
+- **R65-9 (frozen).** A frozen project's design weeks book `leader(w)` for each week. A week with no covering leader books nobody and flags `no_leader` on the row. *(P65-R01, gate ruling 2026-12-10)* Inactive engineers are never in the scheduling input (I43), so a row whose engineer is inactive books nobody in any week, including past frozen weeks, and those weeks are flagged `no_leader`. Dates stay locked (I10).
+- **R65-10 (demand and pickers).** Run-independent demand (I25) attributes the remaining design demand to the current leader (R65-3). The What-if and plan import ignore schedules: they use the single leader as today.
+
+### Invariant
+
+- **I70.**
+  - For every design run row and every week `w` of its span, the booked engineer is `leader(w)`, which is that week's row in `leader_segments`, or `engineer_id` when there are no segments.
+  - No engineer is booked on two design steps in one week (I1).
+  - A project with no schedule rows gives the same rows as before ADR 0074 (golden files unchanged).

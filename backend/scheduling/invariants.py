@@ -28,9 +28,10 @@ What is assertable at the pure-function level (2026-09-27 revision):
     I3  every non-skipped step starts after all its DAG predecessors end
         (anchored / held steps exempt: their start is recorded history)
     I4  lab steps booked only to eligible chambers in the project's lab region
-    I5  14-row shape: skipped rows present with skipped=true and zero
-        duration, or LEFT_OUT (a LEFT_OUT progress-tracked project still
-        carries its anchored rows, ruling 2); data-error projects carry no rows.
+    I5  full-row shape (one row per workflow step, 14..26): skipped rows
+        present with skipped=true and zero duration, or LEFT_OUT (a LEFT_OUT
+        progress-tracked project still carries its anchored rows, ruling 2);
+        data-error projects carry no rows.
         ADR 0041 R5: "skipped" is derived from the inputs (lead = 0, lab with
         certification off, or a merged override of 0), never from
         `analyse_project`; a non-skipped row has a positive duration
@@ -88,7 +89,7 @@ What is assertable at the pure-function level (2026-09-27 revision):
     I35 (P35, ADR 0049 as ruled) every project of the run input in a
         schedulable status has at least one step with `eff > 0` derived from
         the inputs (`lead_weeks ?? table`, certification, override). A project
-        whose 14 steps are all skipped (e.g. every step excluded, which the
+        whose steps are all skipped (e.g. every step excluded, which the
         builder sends as `lead_weeks = 0`, R35-9) gets an outcome in no
         Dashboard bucket; R35-5 (`NO_STEPS_LEFT`) must refuse it before the
         run. I33 / I34 live-row halves are in `scheduling.demand`
@@ -175,6 +176,11 @@ What is assertable at the pure-function level (2026-09-27 revision):
         certification off (R62-2) and is skipped when its length is 0
         (R62-11), derived from the inputs; the `effort_weeks` NULL half is the
         live-row check `scheduling.demand.check_i26_effort_split`
+    I68 (P63, ADR 0072) a row is `passed` iff R63-1 holds on the input
+        (`_input_passed_steps`, independent of `analyse_project`); a passed
+        row is zero-length at its marker week with no resource; I1 / I2 /
+        I5 / I6 / I7 / I21 / I27 / I28 / I45 treat it as booking nothing and
+        I12 weighs it as complete
     I13 (health badge), I14 (run immutability) and I17 (capacity supply) are
     API/DB-side invariants with nothing to assert on a `ScheduleOutput`; they
     are the workflow-auditor's to check against the live API (P9-T06).
@@ -213,6 +219,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from typing import TYPE_CHECKING
 
 import domain_constants as dc
@@ -225,6 +232,8 @@ from scheduling.greedy import (
     project_queue_tier,
     run_greedy_sgs,
 )
+from scheduling.leaders import LeaderTimeline
+from scheduling.passed import PassedStepRow, passing_step_ids
 from scheduling.types import (
     LAB_CONSUMPTION_PER_PROJECT_WEEK,
     PLAN_WEEK_MAX,
@@ -251,6 +260,7 @@ from scheduling.workflow import (
     STATUS_NOT_STARTED,
     CategoryMaps,
     ProjectPlan,
+    StepPlan,
     Workflow,
     analyse_project,
     booked_hold_weeks,
@@ -262,6 +272,7 @@ from scheduling.workflow import (
     is_partial_room,
     leader_fte_of,
     partial_room_zero_length_skips,
+    project_progress_pct,
     row_lab_load_weeks,
     step_gate,
     unconstrained_end_week,
@@ -309,9 +320,41 @@ class _Ctx:
     # ADR 0054 (I45): per project, `step_id -> (ms, me)` of the pins the run
     # must place (`_input_pinned_steps`). Empty without pins.
     pins: Mapping[str, Mapping[str, tuple[int, int]]] = field(default_factory=dict)
+    # ADR 0072 (I68): per project, `step_id -> marker week` of the steps R63-1
+    # makes passed, derived from the **input** (`_input_passed_steps`), never
+    # from the rows' `passed` flag or `analyse_project`. Empty without any.
+    passed: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    # ADR 0074 (I70): the leader timeline of every project with a leader
+    # schedule, built from the input. Empty without any.
+    timelines: Mapping[str, LeaderTimeline] = field(default_factory=dict)
 
     def plan(self, project_id: str) -> ProjectPlan | None:
         return self.plans.get(project_id)
+
+    def engineer_weeks(self, project_id: str, step: StepSchedule) -> list[tuple[str, range]]:
+        """ADR 0074 (R65-8): `(engineer_id, weeks)` a design row books: its
+        `effective_weeks` split by `leader_segments`, or all of them under
+        `assigned_engineer_id` when the row has no segments."""
+
+        weeks = self.effective_weeks(project_id, step)
+        if len(weeks) == 0:
+            return []
+        if step.leader_segments is None:
+            if step.assigned_engineer_id is None:
+                return []
+            return [(step.assigned_engineer_id, weeks)]
+        out: list[tuple[str, range]] = []
+        for eid, a, b in step.leader_segments:
+            lo, hi = max(a, weeks.start), min(b, weeks.stop - 1)
+            if lo <= hi:
+                out.append((eid, range(lo, hi + 1)))
+        return out
+
+    def is_passed(self, project_id: str, step_id: str) -> bool:
+        """ADR 0072 (I68): R63-1 holds for the step on the run input."""
+
+        found = self.passed.get(project_id)
+        return found is not None and step_id in found
 
     def is_fixed(self, project_id: str, step_id: str) -> bool:
         """A placement the scheduler may never move: any step of a frozen
@@ -323,6 +366,8 @@ class _Ctx:
             return False
         if project.frozen:
             return True
+        if self.is_passed(project_id, step_id):
+            return True  # ADR 0072 (R63-2): fixed at its marker week
         plan = self.plans.get(project_id)
         if plan is None:
             return False
@@ -342,9 +387,10 @@ class _Ctx:
 
     def books_nothing(self, project_id: str, step: StepSchedule) -> bool:
         """Rows that legitimately carry no resource: skipped, held (Blocked
-        hold), or an anchored step with `remaining == 0`."""
+        hold), passed (ADR 0072, by the input: `is_passed`), or an anchored
+        step with `remaining == 0`."""
 
-        if step.skipped:
+        if step.skipped or self.is_passed(project_id, step.step_id):
             return True
         plan = self.plans.get(project_id)
         if plan is None:
@@ -370,6 +416,19 @@ class _Ctx:
         plan = self.plans.get(project_id)
         sp = plan.steps.get(step.step_id) if plan is not None else None
         if (
+            sp is not None
+            and plan is not None
+            and project_id in self.timelines
+            and sp.step.kind == "design"
+            and sp.status in (STATUS_IN_PROGRESS, STATUS_BLOCKED)
+            and sp.remaining_span
+        ):
+            # ADR 0074: a scheduled-leader tail books from its tail start.
+            outcome = self.outcomes.get(project_id)
+            tail = None if outcome is None else _row_tail_start(self, plan, outcome, sp)
+            if tail is not None:
+                start = max(start, tail)
+        elif (
             sp is not None
             and sp.status in (STATUS_IN_PROGRESS, STATUS_BLOCKED)
             and sp.remaining_span
@@ -456,6 +515,15 @@ def _build_ctx(
     ctx = _Ctx(
         schedule_input, schedule_output, projects, outcomes, plans, workflows, table, categories
     )
+    # ADR 0072: passed steps first; a pin on a passed step is not placed.
+    passed = {
+        pid: marks
+        for pid in sorted(plans)
+        if plans[pid].data_error is None
+        and (marks := _input_passed_steps(ctx, projects[pid], plans[pid].workflow))
+    }
+    if passed:
+        ctx = replace(ctx, passed=passed)
     pins = {
         pid: found
         for pid in sorted(plans)
@@ -463,7 +531,61 @@ def _build_ctx(
     }
     if pins:
         ctx = replace(ctx, pins=pins)
+    engineers_by_id = {e.engineer_id: e for e in schedule_input.engineers}
+    timelines = {
+        pid: LeaderTimeline.of(projects[pid], engineers_by_id)
+        for pid in sorted(plans)
+        if projects[pid].leader_schedule
+    }
+    if timelines:
+        ctx = replace(ctx, timelines=timelines)
     return ctx, violations
+
+
+def _input_passed_steps(ctx: _Ctx, project: ProjectInput, workflow: Workflow) -> dict[str, int]:
+    """ADR 0072 (R63-1, I68), from the input rows (independently of
+    `analyse_project`): `step_id -> marker week` of every passed step. `eff`
+    and the skip come from `_input_eff`, the stage from the first progress row
+    per step (none = Not Started), the signed gap from the first timing row
+    (`-overlap_weeks` with an overlap, else `wait_weeks`), and the marker is
+    the smallest `actual_start_week` of the started steps that pass it. A
+    frozen / Cancelled / Commercialized project has none."""
+
+    if project.frozen:
+        return {}
+    stage: dict[str, tuple[str, int | None]] = {}
+    for pr in sorted(project.step_progress, key=lambda r: r.step_id):
+        stage.setdefault(pr.step_id, (pr.status, pr.actual_start_week))
+    timing: dict[str, StepTimingInput] = {}
+    for row in sorted(project.step_timing, key=lambda r: r.step_id):
+        timing.setdefault(row.step_id, row)
+    rows: list[PassedStepRow] = []
+    for s in workflow.steps:
+        eff = _input_eff(ctx, project, s.step_id)
+        if eff is None:
+            return {}
+        t = timing.get(s.step_id)
+        gap = 0 if t is None else (-t.overlap_weeks if t.overlap_weeks > 0 else t.wait_weeks)
+        rows.append(
+            PassedStepRow(
+                step_id=s.step_id,
+                sequence_order=s.sequence_order,
+                skipped=eff == 0,
+                status=stage.get(s.step_id, (STATUS_NOT_STARTED, None))[0],
+                eff_weeks=eff,
+                gap_weeks=gap,
+                predecessor_ids=s.predecessor_ids,
+                kind=s.kind,
+            )
+        )
+    out: dict[str, int] = {}
+    for sid, passers in passing_step_ids(
+        rows, frozen=project.frozen, project_status=project.status
+    ).items():
+        starts = [w for q in passers if (w := stage[q][1]) is not None]
+        if starts:
+            out[sid] = min(starts)
+    return out
 
 
 def _input_pinned_steps(
@@ -485,8 +607,8 @@ def _input_pinned_steps(
         sid = pin.step_id
         if sid in out or _input_says_skipped(ctx, project, sid) is not False:
             continue
-        if sid in plan.held_step_ids:
-            continue
+        if sid in plan.held_step_ids or ctx.is_passed(project.project_id, sid):
+            continue  # held (R40-4) or passed (ADR 0072, R63-2): not placed
         if not project.frozen and stage.get(sid, STATUS_NOT_STARTED) != STATUS_NOT_STARTED:
             continue
         out[sid] = (pin.start_week, pin.end_week)
@@ -558,6 +680,8 @@ def validate_invariants(
     violations.extend(_check_i58_rows_within_horizon(ctx))
     violations.extend(_check_i64_lab_occupancy(ctx))
     violations.extend(_check_i67_partial_room(ctx))
+    violations.extend(_check_i68_passed_steps(ctx))
+    violations.extend(_check_i70_leader_per_week(ctx))
     return tuple(violations)
 
 
@@ -616,14 +740,13 @@ def _check_i1_engineer_conflicts(ctx: _Ctx) -> list[InvariantViolation]:
     bookings: dict[str, list[tuple[str, str, int, int]]] = defaultdict(list)
     for outcome in sorted(ctx.schedule_output.project_outcomes, key=lambda o: o.project_id):
         for step in outcome.steps:
-            if step.kind != "design" or step.assigned_engineer_id is None:
+            if step.kind != "design":
                 continue
-            weeks = ctx.effective_weeks(outcome.project_id, step)
-            if len(weeks) == 0:
-                continue
-            bookings[step.assigned_engineer_id].append(
-                (outcome.project_id, step.step_id, weeks.start, weeks.stop - 1)
-            )
+            # ADR 0074 (I70): a row across a handover books each segment's leader.
+            for engineer_id, weeks in ctx.engineer_weeks(outcome.project_id, step):
+                bookings[engineer_id].append(
+                    (outcome.project_id, step.step_id, weeks.start, weeks.stop - 1)
+                )
 
     for engineer_id in sorted(bookings):
         entries = sorted(bookings[engineer_id])
@@ -868,7 +991,11 @@ def _check_i3_precedence(ctx: _Ctx, *, tag: str) -> list[InvariantViolation]:
                 if (
                     pred_sp is not None
                     and not pred_sp.skipped
-                    and (pred_sp.overlap_weeks > 0 or ctx.is_pinned(pid, pred_id))
+                    and (
+                        pred_sp.overlap_weeks > 0
+                        or ctx.is_pinned(pid, pred_id)
+                        or ctx.is_passed(pid, pred_id)  # ADR 0072 R63-2 (P63-R01)
+                    )
                 ):
                     # ADR 0054 (I47(b)): a pinned predecessor passes on
                     # G = max(end, release) too.
@@ -931,7 +1058,15 @@ def _row_releases(
         row = by_id.get(sid)
         if row is None:
             continue
-        if row.skipped or sp.skipped or (sp.overlap_weeks == 0 and sid not in pinned):
+        if (
+            row.skipped
+            or sp.skipped
+            or (
+                sp.overlap_weeks == 0
+                and sid not in pinned
+                and not ctx.is_passed(outcome.project_id, sid)
+            )
+        ):
             g[sid] = row.end_week
         elif sid in release:
             g[sid] = max(row.end_week, release[sid])
@@ -1151,7 +1286,8 @@ def _input_says_skipped(ctx: _Ctx, project: ProjectInput, step_id: str) -> bool 
 
 def _check_i5_complete_or_left_out(ctx: _Ctx) -> list[InvariantViolation]:
     """I5 (revised; ADR 0041 R5): every scheduled project has either a
-    complete 14-step schedule — skipped steps present with `skipped=true`,
+    complete schedule (one row per step of its workflow, 14..26 with ADR
+    0073 added steps) — skipped steps present with `skipped=true`,
     zero duration, `start == end` and no resource; every other step with a
     positive duration — or `LEFT_OUT=true` (with an incomplete row set). A
     data-error project carries no rows. Whether a row should be skipped is
@@ -1250,6 +1386,8 @@ def _check_i5_complete_or_left_out(ctx: _Ctx) -> list[InvariantViolation]:
                         step_id=step.step_id,
                     )
                 )
+            if ctx.is_passed(pid, step.step_id):
+                continue  # ADR 0072: a passed row's shape is I68's to check
             if not step.skipped and (step.duration_weeks < 1 or step.end_week < step.start_week):
                 violations.append(
                     InvariantViolation(
@@ -1394,7 +1532,8 @@ def _check_durations_match_table(ctx: _Ctx, kind: str, tag: str) -> list[Invaria
                 continue
             if plan is None or step.step_id not in plan.steps:
                 continue
-            expected = plan.steps[step.step_id].duration
+            # ADR 0072 (I68): a passed row counts no length, so its duration is 0.
+            expected = 0 if ctx.is_passed(pid, step.step_id) else plan.steps[step.step_id].duration
             if step.duration_weeks != expected:
                 violations.append(
                     InvariantViolation(
@@ -1776,6 +1915,18 @@ def _check_i12_progress_pct(ctx: _Ctx) -> list[InvariantViolation]:
         if plan is None or outcome.excluded:
             continue
         expected = None if outcome.data_error is not None else compute_progress_pct(plan)
+        if expected is not None and ctx.passed.get(outcome.project_id):
+            # ADR 0072 (R63-3): a passed step (by the input) counts as complete.
+            stored: dict[str, int] = {}
+            for pr in plan.project.step_progress:
+                stored.setdefault(pr.step_id, pr.percent_complete)
+            expected = project_progress_pct(
+                (
+                    100 if ctx.is_passed(outcome.project_id, sid) else stored.get(sid, 0),
+                    sp.duration,
+                )
+                for sid, sp in sorted(plan.steps.items())
+            )
         if outcome.progress_pct != expected:
             violations.append(
                 InvariantViolation(
@@ -1831,7 +1982,7 @@ def _check_i16_completion_lines(ctx: _Ctx) -> list[InvariantViolation]:
                 bad("data-error project's expected_end_week must equal target_end_week")
             continue
         if plan is not None:
-            recomputed = unconstrained_end_week(plan, cw)
+            recomputed = unconstrained_end_week(plan, cw, ctx.timelines.get(pid))
             if outcome.unconstrained_end_week != recomputed:
                 bad(
                     f"unconstrained_end_week={outcome.unconstrained_end_week!r} but a recomputed "
@@ -1912,6 +2063,7 @@ def _check_i21_effective_duration_span(ctx: _Ctx) -> list[InvariantViolation]:
                 or sp.status == STATUS_DONE
                 or step.step_id in plan.held_step_ids
                 or ctx.is_pinned(pid, step.step_id)  # ADR 0054: I45 governs a pinned row
+                or ctx.is_passed(pid, step.step_id)  # ADR 0072: I68 governs a passed row
             ):
                 continue
 
@@ -1930,6 +2082,13 @@ def _check_i21_effective_duration_span(ctx: _Ctx) -> list[InvariantViolation]:
                     f"duration_weeks={step.duration_weeks} but its effective duration "
                     f"(override or lead time) is {sp.duration}"
                 )
+            timeline = ctx.timelines.get(pid)
+            if timeline is not None and sp.step.kind == "design":
+                # ADR 0074 (R65-5): the span follows the per-week leaders.
+                why = _scheduled_span_error(ctx, plan, outcome, sp, step, timeline)
+                if why is not None:
+                    bad(why)
+                continue
             if sp.status == STATUS_NOT_STARTED:
                 span = step.end_week - step.start_week + 1
                 if span != sp.span:
@@ -1971,6 +2130,116 @@ def _check_i21_effective_duration_span(ctx: _Ctx) -> list[InvariantViolation]:
                     f"{sp.remaining}, spanning {sp.remaining_span} at the leader's FTE"
                 )
     return violations
+
+
+def _row_tail_start(
+    ctx: _Ctx, plan: ProjectPlan, outcome: ProjectScheduleOutcome, sp: StepPlan
+) -> int | None:
+    """The tail start `max(cw, gate, actual_start)` of an In Progress /
+    Blocked row, from the output rows (as I21 derives it); None when a
+    predecessor row is missing (I5's to report)."""
+
+    cw = ctx.schedule_input.current_week
+    project = ctx.projects[outcome.project_id]
+    by_id = {s.step_id: s for s in outcome.steps}
+    frontier = first_step_frontier(project, cw)
+    preds = [by_id.get(p) for p in sorted(sp.step.predecessor_ids)]
+    if any(r is None for r in preds):
+        return None
+    pred_end = max(r.end_week for r in preds if r is not None) if preds else frontier - 1
+    if plan.has_overlap or ctx.pinned_ids(outcome.project_id):
+        _g, release, rows = _row_releases(ctx, plan, outcome)
+        gate = _row_gate(ctx, plan, sp.step.step_id, release, rows)
+        if gate is None:
+            return None
+        pred_end = gate - 1
+    assert sp.actual_start_week is not None
+    return max(cw, pred_end + 1, sp.actual_start_week)
+
+
+def _scheduled_span_error(
+    ctx: _Ctx,
+    plan: ProjectPlan,
+    outcome: ProjectScheduleOutcome,
+    sp: StepPlan,
+    row: StepSchedule,
+    timeline: LeaderTimeline,
+) -> str | None:
+    """I21 for a design row of a project with a leader schedule (ADR 0074,
+    R65-5): a Not Started row's weeks are all usable and its summed FTE
+    first reaches the effort at `end_week`; an In Progress / Blocked tail ends
+    at `LeaderTimeline.fixed_end(tail start, remaining)`."""
+
+    if sp.status == STATUS_NOT_STARTED:
+        acc = Fraction(0)
+        for w in range(row.start_week, row.end_week + 1):
+            f = timeline.supply(w)
+            if f is None:
+                return f"week {w} of its span has no usable leader (R65-5)"
+            if acc >= sp.duration:
+                return (
+                    f"span {row.start_week}..{row.end_week} runs past the week its effort "
+                    f"{sp.duration} is done (R65-5)"
+                )
+            acc += f
+        if acc < sp.duration:
+            return (
+                f"span {row.start_week}..{row.end_week} supplies {acc} < its effort "
+                f"{sp.duration} (R65-5)"
+            )
+        return None
+    if sp.remaining == 0:
+        return None
+    tail = _row_tail_start(ctx, plan, outcome, sp)
+    if tail is None:
+        return None
+    expected = timeline.fixed_end(tail, sp.remaining)
+    if expected != row.end_week:
+        return (
+            f"{sp.status} tail from {tail} should end at {expected} for remaining "
+            f"{sp.remaining} at the per-week leaders, got end_week={row.end_week}"
+        )
+    return None
+
+
+def _check_i70_leader_per_week(ctx: _Ctx) -> list[InvariantViolation]:
+    """I70 (ADR 0074, R65-8 / R65-9): on a project with a leader schedule,
+    every booking design row reports `assigned_engineer_id = leader(start)`
+    and `leader_segments` = the maximal runs of `leader(w)` over its span
+    (None when one leader covers it all), so the engineer booked in each week
+    is `leader(w)`; `no_leader` is set exactly when a week the row occupies
+    has no covering leader. Every other row (and every row of a project
+    without a schedule) carries no segments and `no_leader = False`. "No
+    engineer on two design steps in one week" is I1, which reads the
+    segments (`_Ctx.engineer_weeks`)."""
+
+    out: list[InvariantViolation] = []
+    for outcome in sorted(ctx.schedule_output.project_outcomes, key=lambda o: o.project_id):
+        pid = outcome.project_id
+        timeline = ctx.timelines.get(pid)
+        for row in sorted(outcome.steps, key=lambda r: (r.sequence_order, r.step_id)):
+
+            def bad(msg: str, row: StepSchedule = row, pid: str = pid) -> None:
+                out.append(
+                    InvariantViolation(
+                        "I70", f"project {pid!r} step {row.step_id!r}: {msg}", pid, row.step_id
+                    )
+                )
+
+            if timeline is None or row.kind != "design" or ctx.books_nothing(pid, row):
+                if row.leader_segments is not None or row.no_leader:
+                    bad("carries leader_segments / no_leader but books no scheduled leader")
+                continue
+            expected = timeline.row_fields(row.start_week, row.end_week)
+            if (row.assigned_engineer_id, row.leader_segments) != expected:
+                bad(
+                    f"books ({row.assigned_engineer_id!r}, {row.leader_segments!r}) but "
+                    f"leader(w) over {row.start_week}..{row.end_week} gives {expected!r}"
+                )
+            gap = any(timeline.leader_at(w) is None for w in ctx.effective_weeks(pid, row))
+            if row.no_leader != gap:
+                bad(f"no_leader={row.no_leader} but an uncovered occupied week is {gap}")
+    return out
 
 
 def _check_i22_start_not_before(ctx: _Ctx) -> list[InvariantViolation]:
@@ -2101,6 +2370,7 @@ def _not_started_steps(ctx: _Ctx) -> list[tuple[ProjectScheduleOutcome, ProjectP
                 or sp.status != STATUS_NOT_STARTED
                 or step.step_id in plan.held_step_ids
                 or ctx.is_pinned(outcome.project_id, step.step_id)  # ADR 0054 / I47(b)
+                or ctx.is_passed(outcome.project_id, step.step_id)  # ADR 0072: I68
             ):
                 continue
             out.append((outcome, plan, step))
@@ -2679,10 +2949,14 @@ def _check_i45_pins_placed(ctx: _Ctx) -> list[InvariantViolation]:
                     f"effort: it must stay eff={eff} (R40-3)",
                     sid,
                 )
-            if row.kind == "design" and row.assigned_engineer_id != project.leader_engineer_id:
+            pin_leader = (
+                ctx.timelines[project.project_id].leader_at(row.start_week)
+                if project.project_id in ctx.timelines
+                else project.leader_engineer_id
+            )
+            if row.kind == "design" and row.assigned_engineer_id != pin_leader:
                 bad(
-                    f"design pin books {row.assigned_engineer_id!r}, not the leader "
-                    f"{project.leader_engineer_id!r}",
+                    f"design pin books {row.assigned_engineer_id!r}, not the leader {pin_leader!r}",
                     sid,
                 )
             if row.kind == "lab" and row.assigned_chamber_id is None and row.lab_hold_weeks != 0:
@@ -3410,6 +3684,68 @@ def _check_i67_partial_room(ctx: _Ctx) -> list[InvariantViolation]:
                         "its length is not 0 (certification off never skips it, R62-2)",
                         project_id=pid,
                         step_id=row.step_id,
+                    )
+                )
+    return out
+
+
+def _check_i68_passed_steps(ctx: _Ctx) -> list[InvariantViolation]:
+    """I68 (ADR 0072, R63-1 / R63-2), from the inputs: in every run a row is
+    `passed` iff R63-1 holds for its step on the run input (`_Ctx.passed`,
+    derived by `_input_passed_steps` without `analyse_project`). A passed row
+    is not skipped, has `duration_weeks = 0`, no engineer, no chamber, no
+    hold, and `start_week == end_week ==` the marker week (the smallest
+    `actual_start_week` of the started steps that pass it). Its capacity use
+    is nil because I1 / I2 / I6 / I7 / I64 read it through `books_nothing` /
+    `duration_weeks = 0`; precedence into and out of it is I3 / I27 with
+    `G = max(marker, release)` (R63-2 as amended at P63-R01: it passes its
+    upstream release on, `_row_releases`), so no non-passed Not Started row
+    starts before still-running upstream work ends. Rows of LEFT_OUT projects are checked where
+    present."""
+
+    out: list[InvariantViolation] = []
+    for outcome in sorted(ctx.schedule_output.project_outcomes, key=lambda o: o.project_id):
+        pid = outcome.project_id
+        if pid not in ctx.projects or outcome.excluded or outcome.data_error is not None:
+            continue
+        markers = ctx.passed.get(pid, {})
+        for row in sorted(outcome.steps, key=lambda s: (s.sequence_order, s.step_id)):
+            expected = row.step_id in markers
+            if row.passed != expected:
+                out.append(
+                    InvariantViolation(
+                        "I68",
+                        f"project {pid!r} step {row.step_id!r}: passed={row.passed} but R63-1 "
+                        f"on the run input says passed={expected}",
+                        project_id=pid,
+                        step_id=row.step_id,
+                    )
+                )
+                continue
+            if not expected:
+                continue
+            marker = markers[row.step_id]
+            if (
+                row.skipped
+                or row.duration_weeks != 0
+                or row.assigned_engineer_id is not None
+                or row.assigned_chamber_id is not None
+                or row.lab_hold_weeks is not None
+                or row.start_week != marker
+                or row.end_week != marker
+            ):
+                out.append(
+                    InvariantViolation(
+                        "I68",
+                        f"project {pid!r} passed step {row.step_id!r} must be a zero-length, "
+                        f"resource-free row at its marker week {marker} (got weeks "
+                        f"{row.start_week}..{row.end_week}, duration {row.duration_weeks}, "
+                        f"engineer {row.assigned_engineer_id!r}, chamber "
+                        f"{row.assigned_chamber_id!r}, hold {row.lab_hold_weeks!r}, "
+                        f"skipped={row.skipped})",
+                        project_id=pid,
+                        step_id=row.step_id,
+                        week=row.start_week,
                     )
                 )
     return out

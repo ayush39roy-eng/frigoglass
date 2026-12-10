@@ -46,6 +46,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+import domain_constants as dc
 from models.audit import AuditLogEntry
 from models.enums import ProjectStatus
 from models.project import Project, workflow_id_for_hub
@@ -89,20 +90,21 @@ def _skipped(
 
 
 async def _revive_rows(db: AsyncSession) -> list[WorkflowLeadTime]:
-    return list(
-        (
-            await db.execute(
-                select(WorkflowLeadTime)
-                .where(WorkflowLeadTime.weeks > 0, WorkflowLeadTime.effort_weight_weeks == 0)
-                .order_by(
-                    WorkflowLeadTime.workflow_id,
-                    WorkflowLeadTime.category,
-                    WorkflowLeadTime.step_id,
-                )
-                .execution_options(populate_existing=True)
+    rows = (
+        await db.execute(
+            select(WorkflowLeadTime)
+            .where(WorkflowLeadTime.weeks > 0, WorkflowLeadTime.effort_weight_weeks == 0)
+            .order_by(
+                WorkflowLeadTime.workflow_id,
+                WorkflowLeadTime.category,
+                WorkflowLeadTime.step_id,
             )
-        ).scalars()
-    )
+            .execution_options(populate_existing=True)
+        )
+    ).scalars()
+    # ADR 0073 (R64-6): an added step (O–Z) keeps weight 0 for good; it is
+    # outside the split, so it is never a revive.
+    return [r for r in rows if not dc.is_added_step_id(r.step_id)]
 
 
 async def sync_effort_weights(

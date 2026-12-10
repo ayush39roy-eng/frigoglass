@@ -227,7 +227,11 @@ _NULLABILITY_ALLOWLIST: dict[tuple[str, str], str] = {
 #: emptied this list.
 #: P62-T05 mirrored every P62-T04 room-weeks field (docs/API_CONTRACT_P62.md
 #: §3–§5) and emptied this list.
-_PENDING_FRONTEND_FIELDS: dict[tuple[str, str], str] = {}
+_PENDING_FRONTEND_FIELDS: dict[tuple[str, str], str] = {
+    # Empty: P65-T04 follow-up added `has_leader_schedule` (ProjectRead,
+    # ProjectFilterRow, WorkspaceProject via ProjectRead) and GanttStepRow
+    # `no_leader` to the frontend mirrors.
+}
 
 
 # --------------------------------------------------------------------------
@@ -429,6 +433,8 @@ CONTRACT_TABLE: list[tuple[Path, str, str, str]] = [
     # `overlap_weeks` and gains `plan_weeks` / `gap_weeks` / `own_effort`;
     # mirrored by P33-T15.
     (_GANTT_TS, "GanttStepRow", "GanttStepRow", "exact"),
+    # P65 (ADR 0074 R65-8): a design row's leader per span segment.
+    (_GANTT_TS, "GanttLeaderSegment", "GanttLeaderSegment", "exact"),
     (_GANTT_TS, "GanttProjectRow", "GanttProjectRow", "exact"),
     (_GANTT_TS, "GanttResponse", "GanttResponse", "exact"),
     # P13-T13 (docs/API_CONTRACT_P13.md §7).
@@ -496,6 +502,9 @@ CONTRACT_TABLE: list[tuple[Path, str, str, str]] = [
     # --- P9-T03: workflow settings (backend/schemas/workflow_settings.py) ---
     (_WORKFLOW_SETTINGS_TS, "WorkflowStepSetting", "WorkflowStepSetting", "exact"),
     (_WORKFLOW_SETTINGS_TS, "WorkflowSetting", "WorkflowSetting", "exact"),
+    # P64-T03/T04 (ADR 0073): `POST /workflow-settings/steps/{workflow_id}`.
+    (_WORKFLOW_SETTINGS_TS, "StepCreateRequest", "AddStepRequest", "exact"),
+    (_WORKFLOW_SETTINGS_TS, "StepCreateResponse", "AddStepResponse", "exact"),
     # P33-T09 (contract P33 C1/C2) gap / weight / category / flag / version
     # fields; mirrored by P33-T16/T17, so back to "exact".
     (_WORKFLOW_SETTINGS_TS, "LeadTimeSetting", "LeadTimeSetting", "exact"),
@@ -1042,6 +1051,21 @@ def test_steps_update_request_shape() -> None:
     # P47 (ADR 0059): plus the optional per-step `base`.
     assert props == {"step_id", "kind", "predecessor_ids", "base"}
     assert required == {"step_id", "kind", "predecessor_ids"}
+
+
+def test_add_step_request_shape_p64() -> None:
+    """P64-T03 (ADR 0073 R64-3): the add-step body and its 201 response."""
+
+    props, required = _backend_fields("AddStepRequest")
+    assert props == {
+        "name", "code", "kind", "insert_after_step_id", "predecessor_ids",
+        "successor_ids", "weeks_by_category", "lab_hold_weeks_by_category",
+    }  # fmt: skip
+    assert required == {"name", "kind", "insert_after_step_id"}
+    props, required = _backend_fields("AddStepResponse")
+    assert props == required == {"step_id", "projects_updated", "settings"}
+    props, required = _backend_fields("WorkflowStepSetting")
+    assert "added" in required
 
 
 # P9-R04: §7 workspace response types, nullability pinned in both directions.

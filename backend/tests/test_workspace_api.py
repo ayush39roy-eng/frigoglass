@@ -376,14 +376,23 @@ async def test_stage_patch_done_marks_stale_and_audits(db_session):
     assert started.status_code == 200, started.text
     stage = next(s for s in started.json()["stages"] if s["step_id"] == "PDD-E")
     assert stage["remaining_weeks"] == 3  # ceil(6 × 0.5)
-    # Stale now → progress computed live, duration-weighted: 50 % of 6 of 38 weeks.
-    assert started.json()["progress_pct"] == round(50 * 6 / 38)
+    # Stale now → progress computed live, duration-weighted: 50 % of 6 of 38
+    # weeks. ADR 0072 (R63-3 / I12): the Not Started steps before E that E has
+    # passed count as complete.
+    e_seq = stage["sequence_order"]
+    passed_weeks = sum(
+        s["duration_weeks"]
+        for s in started.json()["stages"]
+        if s["sequence_order"] < e_seq and not s["skipped"] and s["status"] == "Not Started"
+    )
+    assert passed_weeks > 0
+    assert started.json()["progress_pct"] == round((100 * passed_weeks + 50 * 6) / 38)
     assert started.json()["schedule"]["schedule_stale"] is True
     assert done.status_code == 200, done.text
     stage = next(s for s in done.json()["stages"] if s["step_id"] == "PDD-E")
     assert stage["status"] == "Done" and stage["percent_complete"] == 100
     assert stage["actual_start_week"] == 30 and stage["actual_end_week"] == 34
-    assert done.json()["progress_pct"] == round(100 * 6 / 38)
+    assert done.json()["progress_pct"] == round((100 * passed_weeks + 100 * 6) / 38)
     # P32-R08: both PATCHes run inside this test's one outer transaction, so
     # both rows carry the same `occurred_at` (`now()` is the transaction start)
     # and no ORDER BY can tell them apart; pick the Done row by content.

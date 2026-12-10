@@ -64,6 +64,7 @@ from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+import domain_constants as dc
 from core.principal import Principal
 from models.enums import ProjectStatus, WorkflowStepStatus
 from models.project import Project
@@ -79,7 +80,11 @@ from services.project_effort import (
 )
 from services.template_copy import clamp_hold, reached_step_ids
 from services.template_editor import ResolvedEntry, StepDelta
-from services.workflow_durations import live_step_effective_weeks, own_effort_kinds
+from services.workflow_durations import (
+    live_step_effective_weeks,
+    own_effort_kinds,
+    step_follows_own_effort,
+)
 
 FLAG_REVIVED = "revived"
 FLAG_SKIPPED_NOW = "skipped_now"
@@ -368,6 +373,7 @@ def _step_outcome(
             ),
             excluded=row.excluded,
             lab_hold_weeks=hold,
+            step_id=delta.step_id,
         )
 
     eff_before = eff(row.plan_weeks, row.plan_lab_hold_weeks, after=False)
@@ -407,12 +413,19 @@ def revived_weights(entry: ResolvedEntry, weights: Mapping[str, int]) -> dict[st
     """ADR 0070 (amends R33-2): the template weights an apply of `entry`
     revives — every step whose length changes to N > 0 while its stored
     `effort_weight_weeks` is 0 gets weight N. Every other weight is left
-    alone (the DB trigger allows exactly this change, migration p70a)."""
+    alone (the DB trigger allows exactly this change, migration p70a).
+
+    ADR 0073 (R64-6): an added step (O–Z) is outside the split, its weight
+    0 is immutable, so it is never revived (migration p73a's trigger refuses
+    it too)."""
 
     return {
         d.step_id: d.weeks_after
         for d in entry.changed
-        if d.length_changed and d.weeks_after > 0 and weights.get(d.step_id, 0) == 0
+        if d.length_changed
+        and d.weeks_after > 0
+        and weights.get(d.step_id, 0) == 0
+        and not dc.is_added_step_id(d.step_id)
     }
 
 
@@ -548,7 +561,10 @@ def evaluate_project(
         row = by_step.get(delta.step_id)
         if delta.step_id in reached or row is None or not delta.hold_changed:
             continue
-        new_plan, _ = _pair_plan_after(delta, row, own_effort=delta.kind in own, revive=False)
+        new_plan, _ = _pair_plan_after(
+            delta, row, own_effort=step_follows_own_effort(delta.step_id, delta.kind in own),
+            revive=False,
+        )  # fmt: skip
         hold = clamp_hold(pair_hold_after(delta, row), new_plan)
         if hold == row.plan_lab_hold_weeks:
             continue
@@ -605,14 +621,15 @@ def evaluate_project(
             outcome.reached_step_ids.append(delta.step_id)
             continue
         row = by_step.get(delta.step_id)
-        if row is None:  # pragma: no cover - every project carries its 14 rows
+        if row is None:  # pragma: no cover - every project carries a row per step
             continue
         if delta.step_id in rejected_flips:  # pragma: no cover - see above
             continue
         step = _step_outcome(
             delta,
             row,
-            own_effort=delta.kind in own,
+            # ADR 0073 R64-8: an added step's length always reaches its copy.
+            own_effort=step_follows_own_effort(delta.step_id, delta.kind in own),
             certification_testing_required=project.certification_testing_required,
             revive=delta.step_id in received,
             effort_after=effort_after,
@@ -636,12 +653,12 @@ def evaluate_project(
             before = live_step_effective_weeks(
                 plan_weeks=r.plan_weeks, kind=kind, certification_testing_required=cert,
                 own_effort=kind in own, effort_weeks=r.effort_weeks, excluded=r.excluded,
-                lab_hold_weeks=hold,
+                lab_hold_weeks=hold, step_id=sid,
             )  # fmt: skip
             after = live_step_effective_weeks(
                 plan_weeks=r.plan_weeks, kind=kind, certification_testing_required=cert,
                 own_effort=kind in own_after, effort_weeks=effort_after.get(sid),
-                excluded=r.excluded, lab_hold_weeks=hold,
+                excluded=r.excluded, lab_hold_weeks=hold, step_id=sid,
             )  # fmt: skip
             if before != after:
                 outcome.steps.append(

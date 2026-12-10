@@ -223,6 +223,11 @@ class ProjectRead(BaseModel):
     #: migration (least-loaded eligible engineer of the capacity hub), not by a
     #: person. Cleared when a PATCH changes `leader_engineer_id`.
     leader_is_provisional: bool
+    #: P65 (ADR 0074 R65-1): the project has a leader schedule, so
+    #: `leader_engineer_id` is server-set and written only through
+    #: `PUT /projects/{id}/leaders` (a PATCH that changes it is 422
+    #: `LEADER_SCHEDULE_SET`).
+    has_leader_schedule: bool
     category: CategoryCodeOut | None
     type: ProjectType | None
     #: The STORED priority (ADR 0067: kept, and round-tripped by edit forms,
@@ -611,7 +616,8 @@ class RegisterEditPatch(BaseModel):
     certification_testing_required: bool | None = Field(default=None, strict=True)
     step_exclusions: Annotated[
         list[StepExclusionEdit] | None,
-        Field(max_length=14),
+        # ADR 0073: up to 26 steps per workflow.
+        Field(max_length=26),
         AfterValidator(_unique_step_codes),
     ] = None
     current_step_code: StepCode | None = None

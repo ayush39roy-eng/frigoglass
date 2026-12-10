@@ -10,10 +10,11 @@ import { stepStatusLabels } from '../lib/gantt-status-labels';
 import { isEffortZeroed } from '../lib/step-duration-source';
 import { gapChipText, gapChipTitle } from '../lib/step-gap';
 import { isPastScaleEnd, lastScaleWeek, type WeekScale } from '../lib/gantt-coordinates';
-import { stepBarTitle } from '../lib/step-row-text';
+import { passedStepTitle, stepBarTitle } from '../lib/step-row-text';
+import { PASSED_SHORT_LABEL, PASSED_STEP_TEXT } from '../lib/passed-step';
 import { stepColor } from '../lib/step-colors';
 import type { GanttProjectRow, GanttStepRow } from '../api/types';
-import { GanttBarGroup, GanttSpilloverMarker } from './gantt-bars';
+import { GanttBarGroup, GanttSpilloverMarker, PassedStepMarker } from './gantt-bars';
 import { PinnedSegmentMarker } from './pinned-marker';
 
 /**
@@ -38,6 +39,13 @@ export function StepBarGraphic({
   fmt?: ((week: number) => string) | undefined;
 }): React.JSX.Element {
   const years = usePlanYearLabels();
+  // P63 (ADR 0072): a passed step books nothing — a 0-length marker at the
+  // served marker week (planned start = end), no bar, no pin, no spillover.
+  if (s.passed) {
+    return (
+      <PassedStepMarker markerWeek={s.planned_start_week} scale={scale} rowHeight={height} label={passedStepTitle(s)} />
+    );
+  }
   const planned =
     s.planned_start_week != null && s.planned_end_week != null
       ? { startWeek: s.planned_start_week, endWeek: s.planned_end_week }
@@ -113,7 +121,7 @@ export function StepLeftCell({
   /** P19-R02: phone layout — no status column, so flags show as a compact icon. */
   narrow?: boolean;
 }): React.JSX.Element {
-  const { step_name: name, kind, skipped, sequence_order: sequenceOrder } = step;
+  const { step_name: name, kind, skipped, passed, sequence_order: sequenceOrder } = step;
   // An elapsed step books nobody (ADR 0007) — there is no resource to name.
   // P62 (ADR 0071): a lab step whose run booked no room names that instead of a chamber.
   const resource =
@@ -123,14 +131,19 @@ export function StepLeftCell({
         ? step.assigned_engineer_name
         : null;
   const gap = gapChipText(step.gap_weeks);
-  const flags = narrow && !skipped ? stepStatusLabels(step) : [];
+  // P63: a passed step shows the "Passed" word below, not a warning flag.
+  const flags = narrow && !skipped && !passed ? stepStatusLabels(step) : [];
   const color = stepColor(step.step_id, sequenceOrder);
   // QA-P19-1: a skipped row is NOT dimmed with opacity (that dimmed the kind
   // badge below AA). Only the name is muted — a full-strength token that still
   // clears AA — with a strikethrough and a "skipped" word; the badge stays at
   // full contrast.
   return (
-    <div className={cn('flex min-w-0 flex-1 items-center', narrow ? 'gap-1 pl-1' : 'gap-1.5 pl-4')} data-skipped={skipped || undefined}>
+    <div
+      className={cn('flex min-w-0 flex-1 items-center', narrow ? 'gap-1 pl-1' : 'gap-1.5 pl-4')}
+      data-skipped={skipped || undefined}
+      data-passed={passed || undefined}
+    >
       {/* P40-T01: the step's bar colour, so the row and its bar pair up. */}
       <span
         aria-hidden="true"
@@ -144,10 +157,12 @@ export function StepLeftCell({
         <span
           className={cn(
             'block truncate text-2xs',
-            skipped ? 'text-text-muted line-through decoration-text-subtle' : 'text-text',
+            skipped ? 'text-text-muted line-through decoration-text-subtle' : passed ? 'text-text-muted' : 'text-text',
           )}
           title={
-            skipped
+            passed
+              ? `${name} — ${PASSED_STEP_TEXT}`
+              : skipped
               ? isEffortZeroed(step)
                 ? `${name} — skipped: its share of the project's client effort figure is 0 weeks`
                 : `${name} — not applicable for this project (skipped)`
@@ -158,6 +173,17 @@ export function StepLeftCell({
           {sequenceOrder}. {name}
           {skipped ? <span className="sr-only"> (skipped)</span> : null}
         </span>
+        {/* P63 (ADR 0072): a passed step has no weeks — the word replaces them. */}
+        {passed ? (
+          <span
+            className="block whitespace-nowrap text-[0.625rem] italic leading-3 text-text-muted"
+            title={PASSED_STEP_TEXT}
+            data-testid="gantt-step-passed"
+          >
+            {PASSED_SHORT_LABEL}
+            <span className="sr-only">{` — ${PASSED_STEP_TEXT}`}</span>
+          </span>
+        ) : null}
         {skipped && narrow ? (
           <span
             className="block whitespace-nowrap text-[0.625rem] leading-3 text-text-muted"
@@ -167,7 +193,7 @@ export function StepLeftCell({
             n/a
           </span>
         ) : null}
-        {resource && !compact && !(skipped && narrow) ? (
+        {resource && !compact && !(skipped && narrow) && !passed ? (
           <span className="block truncate text-[0.625rem] text-text-muted" title={resource}>
             {resource}
           </span>
@@ -185,7 +211,7 @@ export function StepLeftCell({
         </span>
       ) : null}
       {/* P33-T15 (ADR 0048 §1): the template gap copied to the project, read-only (served value). */}
-      {gap !== null && !narrow && !skipped ? (
+      {gap !== null && !narrow && !skipped && !passed ? (
         <span
           className="inline-flex shrink-0 items-center rounded-sm border border-primary/40 px-1 text-[0.625rem] font-semibold leading-4 text-primary-subtle-fg tabular-nums"
           title={gapChipTitle(step.gap_weeks)}

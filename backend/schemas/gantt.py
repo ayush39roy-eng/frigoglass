@@ -31,6 +31,17 @@ from schemas.dashboard import ScheduleOutcome
 from schemas.edit_conflict import EditBase
 
 
+class GanttLeaderSegment(BaseModel):
+    """P65 (ADR 0074 R65-8): one leader's part of a design row's span
+    (absolute weeks, inclusive)."""
+
+    engineer_id: uuid.UUID
+    #: ADR 0028: served to every reader of the row.
+    engineer_name: str
+    from_week: int
+    to_week: int
+
+
 class GanttStepRow(BaseModel):
     """P9 (docs/API_CONTRACT_P9.md §5): `kind` is the kind recorded on the
     active run's `workflow_snapshot` (`design`/`lab`/`elapsed`). `skipped`
@@ -151,6 +162,25 @@ class GanttStepRow(BaseModel):
     #: scope, a live step row, and the project not frozen. Independent of
     #: `pin_editable` (Clear is allowed on a started, skipped or closed step).
     pin_clearable: bool = False
+    #: P63 (ADR 0072 R63-2 / R63-3, docs/API_CONTRACT_P63.md): the project has
+    #: already moved beyond this Not Started step, so the active run booked
+    #: nothing for it: `duration_weeks = 0`, `planned_start_week ==
+    #: planned_end_week` = the marker week (the earliest actual start of the
+    #: started steps that pass it), no engineer / chamber / room weeks. Drawn
+    #: as "Passed (not recorded)". `status` stays the stored Not Started.
+    #: False on rows of runs persisted before migration p72a and on unplaced
+    #: rows.
+    passed: bool = False
+    #: P65 (ADR 0074 R65-8, I70): when the active run's design row crosses a
+    #: leader handover, the leader per segment, in week order; the row's
+    #: `assigned_engineer_name` is the leader at its start. null when one
+    #: leader covers the whole span, on non-design and unplaced rows, and on
+    #: rows of runs persisted before migration p74a.
+    leader_segments: list[GanttLeaderSegment] | None
+    #: P65 (ADR 0074 R65-9): the active run's design row occupies a week no
+    #: leader covers (a frozen / fixed span across a schedule gap); that week
+    #: books nobody. False on unplaced rows and on runs before p74a.
+    no_leader: bool
 
 
 class GanttProjectRow(BaseModel):

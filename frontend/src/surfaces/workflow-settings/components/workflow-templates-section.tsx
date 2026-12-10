@@ -295,7 +295,7 @@ function TemplateTabs({
       </TabsContent>
       <TabsContent value="steps" className="space-y-3">
         {settingsNotice}
-        <StepsTab workflows={data.workflows} canWrite={canWriteSettings} saving={saving.steps} onSave={onSaveSteps} />
+        <StepsTab workflows={data.workflows} categories={data.categories} canWrite={canWriteSettings} saving={saving.steps} onSave={onSaveSteps} />
       </TabsContent>
       <TabsContent value="lead-times" className="space-y-3">
         {templatesNotice}

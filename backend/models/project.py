@@ -18,6 +18,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     case,
+    exists,
     literal,
     select,
 )
@@ -282,6 +283,12 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         .correlate_except(Hub)
         .scalar_subquery()
     )
+    if TYPE_CHECKING:
+        #: P65 (ADR 0074 R65-1): the project has leader-schedule rows, so its
+        #: single leader is written through `PUT /projects/{id}/leaders` only.
+        #: A read-only correlated EXISTS mapped below the class (it needs
+        #: `Project.id`); it loads with the row, like `workflow_id`.
+        has_leader_schedule: Mapped[bool]
 
     # --- ADR 0035 (P24-T01): charter fields from the client workbook --------
     #: The workbook's `Plant/OEM`, `Requesting Department` and `Product Type`
@@ -397,3 +404,16 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         # Never include financial fields here — __repr__ output can end up in
         # logs/tracebacks.
         return f"<Project {self.id} {self.name!r} status={self.status}>"
+
+
+def _map_has_leader_schedule() -> None:
+    from models.project_leader import ProjectLeader
+
+    Project.has_leader_schedule = column_property(
+        exists()
+        .where(ProjectLeader.project_id == Project.id)
+        .correlate_except(ProjectLeader)
+    )
+
+
+_map_has_leader_schedule()

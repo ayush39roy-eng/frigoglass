@@ -62,6 +62,7 @@ const completes = (p: P) => p.inRun !== false && p.within && !p.blocked;
 
 function registerRow(p: P): ProjectFilterRow {
   return {
+    has_leader_schedule: false,
     priority_applicable: true,
     project_id: p.id,
     project_name: `Project ${p.id}`,

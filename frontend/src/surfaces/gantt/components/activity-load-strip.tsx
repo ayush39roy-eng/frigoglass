@@ -3,7 +3,7 @@ import * as React from 'react';
 import { formatWeek } from '@/lib/format';
 
 import { lastScaleWeek, weekToX, type WeekScale } from '../lib/gantt-coordinates';
-import { stepColor } from '../lib/step-colors';
+import { compareStepCodes, stepColor } from '../lib/step-colors';
 import type { GanttWeeklyActiveCount } from '../api/types';
 
 /**
@@ -29,14 +29,8 @@ import type { GanttWeeklyActiveCount } from '../api/types';
 /** Served per-step entries of one week, PDD then OEM, each in step order. */
 function stepLayers(c: GanttWeeklyActiveCount): [string, number][] {
   const entries = Object.entries(c.by_step ?? {}).filter(([, n]) => n > 0);
-  return entries.sort(([a], [b]) => {
-    const wa = a.startsWith('OEM') ? 1 : 0;
-    const wb = b.startsWith('OEM') ? 1 : 0;
-    if (wa !== wb) return wa - wb;
-    const sa = stepColor(a).slot;
-    const sb = stepColor(b).slot;
-    return sa !== sb ? sa - sb : a.localeCompare(b);
-  });
+  // P64: added steps (O..Z, neutral slot 0) sort after A..N, by letter.
+  return entries.sort(([a], [b]) => compareStepCodes(a, b));
 }
 
 export const LOAD_STRIP_HEIGHT = 26;

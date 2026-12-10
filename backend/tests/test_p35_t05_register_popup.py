@@ -372,7 +372,8 @@ async def test_exclusion_refusals_write_nothing(db_session, dispatch):
             client, {"project_id": str(plain_id), "step_exclusions": _excl(("PDD-E", False))}
         )
         assert resp.status_code == 200 and resp.json()["recalc_status"] == "not_needed"
-        # Schema: duplicate codes and more than 14 entries.
+        # Schema: duplicate codes and more than 26 entries (14 until ADR
+        # 0073 let a workflow have up to 26 steps, P64-T03).
         resp = await _save(
             client,
             {"project_id": str(plain_id),
@@ -382,7 +383,7 @@ async def test_exclusion_refusals_write_nothing(db_session, dispatch):
         resp = await _save(
             client,
             {"project_id": str(plain_id),
-             "step_exclusions": _excl(*[(f"PDD-{i}", True) for i in range(15)])},
+             "step_exclusions": _excl(*[(f"PDD-{i}", True) for i in range(27)])},
         )
         assert resp.status_code == 422
         resp = await _save(
@@ -484,7 +485,9 @@ async def test_current_step_sets_progress_like_a_checkin(db_session, dispatch):
     assert by["PDD-K"]["status"] == "In Progress" and by["PDD-K"]["is_current"] is True
 
     (audit,) = await _audits(db_session, pid, "project.current_step_set")
-    assert audit.before_state["current_step_code"] == "PDD-A"
+    # ADR 0072 (R63-3): before the move, the Done L had passed A..K (all Not
+    # Started), so the current step was M.
+    assert audit.before_state["current_step_code"] == "PDD-M"
     assert audit.after_state["current_step_code"] == "PDD-K"
     assert audit.after_state["week"] == 31
     assert {s["step_id"] for s in audit.after_state["stages"]} == {
@@ -521,6 +524,88 @@ async def test_current_step_keeps_an_on_hold_stage(db_session, dispatch):
     assert resp.status_code == 200 and resp.json()["recalc_status"] == "not_needed"
     assert (await _rows(db_session, project.id))["PDD-D"].status == WorkflowStepStatus.BLOCKED
     assert await _audits(db_session, project.id, "project.current_step_set") == []
+
+
+async def test_current_step_move_back_resets_an_excluded_later_step(db_session, dispatch):
+    """ADR 0072 R63-6 (the 26-S0596-14 TF-2 sequence): exclude a started
+    step, move the current step back before it, re-include it → it comes
+    back Not Started, not with its old In Progress. I34's one exception: a
+    skipped step after C is reset; a skipped step before C is never written."""
+
+    project = await _b_project(db_session)
+    for code, start in (("PDD-A", 20), ("PDD-D", 21), ("PDD-E", 22), ("PDD-J", 26)):
+        await set_progress(db_session, project, code, WorkflowStepStatus.DONE, percent=100,
+                           start=start, end=start + 1)
+    await set_progress(db_session, project, "PDD-K", WorkflowStepStatus.IN_PROGRESS, percent=50,
+                       start=28)
+    await act_as(db_session, RoleName.ADMIN)
+    await db_session.commit()
+    pid = project.id
+
+    async with client_for(db_session) as client:
+        # 1. Exclude K (In Progress); R35-4 keeps K's progress.
+        resp = await _save(
+            client, {"project_id": str(pid), "step_exclusions": _excl(("PDD-K", True))}
+        )
+        assert resp.status_code == 200, resp.text
+        live = await _rows(db_session, pid)
+        assert _progress(live["PDD-K"]) == (
+            WorkflowStepStatus.IN_PROGRESS, 50, 28, None, None, None
+        )
+        # 2. Move the current step back to E: K is after E → reset, although excluded.
+        resp = await _save(client, {"project_id": str(pid), "current_step_code": "PDD-E"})
+        assert resp.status_code == 200, resp.text
+        live = await _rows(db_session, pid)
+        assert live["PDD-K"].excluded is True
+        assert _progress(live["PDD-K"]) == (
+            WorkflowStepStatus.NOT_STARTED, 0, None, None, None, None
+        )
+        assert live["PDD-J"].status == WorkflowStepStatus.NOT_STARTED
+        assert live["PDD-E"].status == WorkflowStepStatus.IN_PROGRESS
+        # 3. Re-include K: it stays Not Started (no stale In Progress W28 returns).
+        resp = await _save(
+            client, {"project_id": str(pid), "step_exclusions": _excl(("PDD-K", False))}
+        )
+        assert resp.status_code == 200, resp.text
+        read = (await client.get(f"/projects/{pid}/register-steps")).json()
+
+    live = await _rows(db_session, pid)
+    assert live["PDD-K"].excluded is False
+    assert _progress(live["PDD-K"]) == (WorkflowStepStatus.NOT_STARTED, 0, None, None, None, None)
+    assert read["current_step_code"] == "PDD-E"
+    rows_in, _ = await load_live_project_rows(db_session, [pid])
+    assert check_i34_excluded_not_done(rows_in) == ()
+
+    # The reset is listed in the same `project.current_step_set` audit row.
+    (audit,) = await _audits(db_session, pid, "project.current_step_set")
+    before = {s["step_id"]: s for s in audit.before_state["stages"]}
+    after = {s["step_id"]: s for s in audit.after_state["stages"]}
+    assert set(after) == {"PDD-E", "PDD-J", "PDD-K"}
+    assert (before["PDD-K"]["status"], before["PDD-K"]["actual_start_week"]) == ("In Progress", 28)
+    assert (after["PDD-K"]["status"], after["PDD-K"]["actual_start_week"]) == ("Not Started", None)
+    _assert_no_financial([audit])
+
+
+async def test_current_step_never_writes_an_excluded_step_before_it(db_session, dispatch):
+    """R35-4 still holds before C (R63-6 is only a reset after C): an
+    excluded In Progress step before the picked step keeps its progress."""
+
+    project = await _b_project(db_session)
+    await set_progress(db_session, project, "PDD-E", WorkflowStepStatus.IN_PROGRESS, percent=40,
+                       start=25)
+    await act_as(db_session, RoleName.ADMIN)
+    await db_session.commit()
+    pid = project.id
+    async with client_for(db_session) as client:
+        resp = await _save(
+            client,
+            {"project_id": str(pid), "step_exclusions": _excl(("PDD-E", True)),
+             "current_step_code": "PDD-K"},
+        )
+        assert resp.status_code == 200, resp.text
+    live = await _rows(db_session, pid)
+    assert _progress(live["PDD-E"]) == (WorkflowStepStatus.IN_PROGRESS, 40, 25, None, None, None)
+    assert live["PDD-K"].status == WorkflowStepStatus.IN_PROGRESS
 
 
 # --------------------------------------------------------------------------

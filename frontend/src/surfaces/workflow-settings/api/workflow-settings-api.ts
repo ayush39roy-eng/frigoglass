@@ -18,6 +18,8 @@ import type {
   CategoryTimeline,
   ChamberSettingUpdateRequest,
   HubCalendarUpdateRequest,
+  StepCreateRequest,
+  StepCreateResponse,
   StepsUpdateRequest,
   TemplateApplyRequest,
   TemplateApplyResponse,
@@ -55,6 +57,11 @@ async function put(path: string, body: unknown): Promise<WorkflowSettingsSaveRes
 
 export function saveSteps(workflowId: string, body: StepsUpdateRequest): Promise<WorkflowSettingsSaveResult> {
   return put(`/workflow-settings/steps/${workflowId}`, body);
+}
+
+/** P64 (ADR 0073): add a step to a workflow (Super Admin only; 201). */
+export function createStep(workflowId: string, body: StepCreateRequest): Promise<StepCreateResponse> {
+  return apiSend<StepCreateResponse>('POST', `/workflow-settings/steps/${encodeURIComponent(workflowId)}`, body);
 }
 
 // P33: `PUT /workflow-settings/lead-times` is retired (410 USE_TEMPLATE_APPLY);

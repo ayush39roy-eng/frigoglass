@@ -71,6 +71,7 @@ from scheduling.greedy import (
     is_not_scheduled_priority,
     run_greedy_sgs,
 )
+from scheduling.leaders import without_leader_schedules
 from scheduling.types import (
     ChamberInput,
     EngineerInput,
@@ -219,6 +220,9 @@ class WhatIfBaseline:
         ids = [a.engineer_id for a in self.engineer_active_weeks]
         if len(set(ids)) != len(ids):
             raise ValueError("engineer_active_weeks has a duplicate engineer_id")
+        # ADR 0074 (R65-10): the What-if and the plan import ignore leader
+        # schedules; every project runs with its single (current) leader.
+        object.__setattr__(self, "schedule", without_leader_schedules(self.schedule))
 
 
 @dataclass(frozen=True)
@@ -627,7 +631,9 @@ def _project_design_weeks(si: ScheduleInput) -> dict[str, int]:
             continue
         plan = analyse_project(p, wf, table)
         out[p.project_id] = sum(
-            sp.duration for sp in plan.steps.values() if sp.step.kind == "design" and not sp.skipped
+            sp.duration
+            for sp in plan.steps.values()
+            if sp.step.kind == "design" and not sp.skipped and not sp.passed
         )
     return out
 
@@ -855,7 +861,7 @@ def apply_scenario(
                 load[leader.engineer_id] += sum(
                     sp.duration
                     for sp in plan.steps.values()
-                    if sp.step.kind == "design" and not sp.skipped
+                    if sp.step.kind == "design" and not sp.skipped and not sp.passed
                 )
             projects.append(
                 dataclasses.replace(
@@ -924,13 +930,15 @@ def _plan_loads(
         if plan.data_error is not None:
             continue
         d = sum(
-            sp.duration for sp in plan.steps.values() if sp.step.kind == "design" and not sp.skipped
+            sp.duration
+            for sp in plan.steps.values()
+            if sp.step.kind == "design" and not sp.skipped and not sp.passed
         )
         # ADR 0071 (I66 / R62-10): lab load is the room weeks `min(hold, eff)`.
         lab = sum(
             booked_hold_weeks(sp.lab_hold_weeks, sp.duration)
             for sp in plan.steps.values()
-            if sp.step.kind == "lab" and not sp.skipped
+            if sp.step.kind == "lab" and not sp.skipped and not sp.passed
         )
         by_hub[p.capacity_hub] += d
         by_region[hub_names.HUB_LAB_REGION[p.hub]] += lab * dc.LAB_STEP_CONSUMPTION_PER_PROJECT_WEEK
@@ -1737,7 +1745,7 @@ def _utilization(
         if p is None or p.hub not in hub_names.HUB_LAB_REGION:
             continue
         for st in o.steps:
-            if st.skipped or st.kind not in ("design", "lab"):
+            if st.skipped or st.passed or st.kind not in ("design", "lab"):
                 continue
             held = row_held_weeks(st) if st.kind == "lab" else None
             if held is not None:

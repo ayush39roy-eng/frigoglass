@@ -2,8 +2,8 @@
  * Flat visual-row model for row virtualization (`dataviz-gantt` SKILL: "expanded
  * step rows count as additional virtual rows inserted at the expansion point").
  *
- * One project = one `project` row when collapsed; one `project` row + 14 `step`
- * rows when expanded. Row heights are fixed and known ahead of layout.
+ * One project = one `project` row when collapsed; one `project` row + one `step`
+ * row per served step (14, or more with added steps — P64) when expanded. Row heights are fixed and known ahead of layout.
  */
 
 import { PROJECT_ROW_HEIGHT, ROW_HEIGHTS, STEP_ROW_HEIGHT, type GanttDensity } from './gantt-coordinates';

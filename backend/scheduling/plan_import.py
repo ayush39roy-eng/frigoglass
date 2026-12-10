@@ -253,7 +253,7 @@ class PlanImportProject:
     no_leader: bool
     no_chamber_step_id: str | None
     data_error: str | None
-    steps: tuple[PlanImportStep, ...]  # all 14, sequence order
+    steps: tuple[PlanImportStep, ...]  # every step of the workflow (14..26), sequence order
     # ADR 0056 (R42-3 / R42-4): copied from the outcome (I49 / I50).
     counts_toward_year: bool = True
     not_scheduled_priority: bool = False
@@ -552,7 +552,9 @@ def _design_weeks(
         return 0
     plan = analyse_project(p, wf, table)
     return sum(
-        sp.duration for sp in plan.steps.values() if sp.step.kind == "design" and not sp.skipped
+        sp.duration
+        for sp in plan.steps.values()
+        if sp.step.kind == "design" and not sp.skipped and not sp.passed
     )
 
 
@@ -1226,7 +1228,7 @@ def _capacity(
         chub = _cap_hub(p.capacity_hub)
         region = hub_names.HUB_LAB_REGION.get(p.hub)
         for st in o.steps:
-            if st.skipped or st.step_id in plan.held_step_ids:
+            if st.skipped or st.passed or st.step_id in plan.held_step_ids:
                 continue
             sp = plan.steps[st.step_id]
             if st.kind not in ("design", "lab"):
@@ -1397,13 +1399,17 @@ def _steps(
         t = timing.get(sid)
         dbi = sid in done_before
         skipped = row.skipped if row is not None else (sp.skipped if sp is not None else dbi)
+        # ADR 0072 (R63-2): a passed step is complete and books nothing; it
+        # serves duration / span 0, is not editable, and its run row carries
+        # `passed` (the served shape is unchanged, so its hash is too).
+        passed = row.passed if row is not None else (sp is not None and sp.passed)
         if dbi:
             status = STATUS_DONE
         elif p.frozen:
             status = STATUS_NOT_STARTED
         else:
             status = progress.get(sid, STATUS_NOT_STARTED)
-        if not project_editable or skipped or dbi or status == STATUS_DONE:
+        if not project_editable or skipped or passed or dbi or status == STATUS_DONE:
             editable = "none"
         elif status in (STATUS_IN_PROGRESS, STATUS_BLOCKED):
             editable = "resize"
@@ -1411,9 +1417,9 @@ def _steps(
             editable = "move_resize"
         if row is not None:
             duration = row.duration_weeks
-            span = 0 if row.skipped else row.end_week - row.start_week + 1
+            span = 0 if row.skipped or row.passed else row.end_week - row.start_week + 1
         else:
-            duration = 0 if skipped or sp is None else sp.duration
+            duration = 0 if skipped or passed or sp is None else sp.duration
             span = 0
         ov = _overlap_of(t)
         out.append(

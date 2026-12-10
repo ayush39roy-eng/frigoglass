@@ -12,7 +12,7 @@ This script verifies the validator two ways, per this task's explicit brief:
      against `run_greedy_sgs`'s real output for every scenario reused/adapted
      from P2-T01's own `_selftest.py`, plus the full 46-project real seed
      dataset (`backend/seed/prototype_seed_data.json`) with the canonical
-     14-step template — i.e. at both hand-traced-fixture scale and real-data
+     seeded (A..N) template — i.e. at both hand-traced-fixture scale and real-data
      scale. A violation found here would mean the *validator*, not the
      already-reviewed-and-accepted scheduler, has a bug (see this task's own
      instruction: investigate and fix the validator, don't touch the
@@ -30,9 +30,12 @@ This script verifies the validator two ways, per this task's explicit brief:
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from scheduling import (
     ChamberInput,
     EngineerInput,
+    LeaderSpan,
     ProjectInput,
     ProjectScheduleOutcome,
     ScheduleInput,
@@ -358,7 +361,7 @@ def direction1_excluded_statuses() -> None:
 
 
 def direction1_full_14_step_multi_hub() -> None:
-    """Larger, mixed scenario using the *canonical* 14-step template (the
+    """Larger, mixed scenario using the *canonical* seeded template (the
     default `ScheduleInput.workflow_steps`), several hubs/lab regions, a mix
     of frozen/non-frozen, contention, and category mismatch -- exercising the
     validator against a schedule shaped like the real thing, not just the
@@ -468,7 +471,7 @@ def direction1_full_14_step_multi_hub() -> None:
 
 
 def direction1_real_seed_dataset() -> None:
-    """The full real 46-project P1-T03 seed dataset, canonical 14-step
+    """The full real 46-project P1-T03 seed dataset, canonical seeded
     template -- confirms the validator holds at realistic scale, not just on
     small hand-traced fixtures. Uses the same identifier scheme
     `tests/oracle/diff_against_scheduler.py` (P2-T03) established
@@ -911,6 +914,64 @@ def direction2_i10_frozen_dates_mutated() -> None:
     check_violations_contain("direction2 I10 (frozen project's dates mutated)", v, "I10")
 
 
+def direction1_and_2_i70_leader_schedule() -> None:
+    """ADR 0074 (I70): a handover mid-step validates clean; the same output
+    with the segments dropped (the whole span booked to the start leader) is
+    caught as I70."""
+
+    eng_b = EngineerInput("eng-b", "Engineer B", "R&D-Greece", ("A+", "A", "B", "C"), fte=0.5)
+    p = _base_project(
+        project_id="p-i70",
+        status="In Development",
+        leader_engineer_id="eng-a",
+        leader_schedule=(
+            LeaderSpan("eng-a", 1, SELFTEST_WEEK),
+            LeaderSpan("eng-b", SELFTEST_WEEK + 1, None),
+        ),
+    )
+    si = ScheduleInput(
+        current_week=SELFTEST_WEEK,
+        projects=(p,),
+        engineers=(ENGINEER_A, eng_b),
+        chambers=(CHAMBER_GR1,),
+        workflow_steps=TEMPLATE,
+        lead_times=LEAD_TIMES,
+    )
+    out = run_greedy_sgs(si)
+    a = next(s for s in out.project_outcomes[0].steps if s.step_id == "PDD-A")
+    check(
+        "direction1 I70 (handover mid-step: A 2 weeks = eng-a 1.0 x 1 + eng-b 0.5 x 2)",
+        (a.start_week, a.end_week, a.assigned_engineer_id, a.leader_segments)
+        == (
+            SELFTEST_WEEK,
+            SELFTEST_WEEK + 2,
+            "eng-a",
+            (
+                ("eng-a", SELFTEST_WEEK, SELFTEST_WEEK),
+                ("eng-b", SELFTEST_WEEK + 1, SELFTEST_WEEK + 2),
+            ),
+        ),
+    )
+    check(
+        "direction1 I70 (zero violations)",
+        validate_invariants(si, out, check_determinism=False) == (),
+    )
+    o = out.project_outcomes[0]
+    broken = replace(
+        out,
+        project_outcomes=(
+            replace(
+                o,
+                steps=tuple(
+                    replace(s, leader_segments=None) if s.step_id == "PDD-A" else s for s in o.steps
+                ),
+            ),
+        ),
+    )
+    v = validate_invariants(si, broken, check_determinism=False)
+    check_violations_contain("direction2 I70 (segments dropped across a handover)", v, "I70")
+
+
 def main() -> int:
     print("=== Direction 1: zero violations on accepted-correct scheduler output ===")
     direction1_normal_case()
@@ -937,6 +998,7 @@ def main() -> int:
     direction2_i8_nondeterministic_input_rejected()
     direction2_i9_within_year_flag_wrong()
     direction2_i10_frozen_dates_mutated()
+    direction1_and_2_i70_leader_schedule()
 
     print()
     if FAILURES:

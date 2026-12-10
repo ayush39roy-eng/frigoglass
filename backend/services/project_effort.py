@@ -84,6 +84,7 @@ from fastapi import status
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import domain_constants as dc
 from api.errors import HTTP_422, CodedHTTPException, field_error
 from models.audit import AuditLogEntry
 from models.enums import WorkflowStepStatus
@@ -557,6 +558,9 @@ async def rederive_project_effort(
                     r
                     for r in not_reached_rows(rows, predecessors)
                     if kinds.get(r.step_template_id, "elapsed") in lost
+                    # ADR 0073 R64-8: an added step never followed the
+                    # figure, so losing it does not re-copy that step.
+                    and not dc.is_added_step_id(r.step_template_id)
                 ],
                 await load_template(db, workflow_id, project.category),
                 gaps=False,

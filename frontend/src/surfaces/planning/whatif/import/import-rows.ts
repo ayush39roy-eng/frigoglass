@@ -46,10 +46,15 @@ export function stepsOfWorkflow(meta: readonly ImportStepMeta[], wf: ImportWorkf
   return meta.filter((m) => m.workflow === wf).sort((a, b) => a.sequence_order - b.sequence_order);
 }
 
-/** "PDD-E" → "OEM-E" (same letter in the other workflow). */
-export function remapStepId(stepId: string, wf: ImportWorkflow): string {
+/** "PDD-E" → "OEM-E" (same letter in the other workflow). P64 (ADR 0073): a
+ *  step a Super Admin added (O..Z) exists per workflow, so with `known` (the
+ *  target workflow's served step ids) a letter it lacks maps to null. */
+export function remapStepId(stepId: string, wf: ImportWorkflow): string;
+export function remapStepId(stepId: string, wf: ImportWorkflow, known: ReadonlySet<string>): string | null;
+export function remapStepId(stepId: string, wf: ImportWorkflow, known?: ReadonlySet<string>): string | null {
   const letter = stepId.split('-').at(-1) ?? stepId;
-  return `${wf}-${letter}`;
+  const id = `${wf}-${letter}`;
+  return known && known.size > 0 && !known.has(id) ? null : id;
 }
 
 function mapCategory(cat: ProjectCategory, wf: ImportWorkflow): ProjectCategory {
@@ -89,7 +94,8 @@ export function withHubOrCategory(
   const category = mapCategory(patch.category ?? row.category, wf);
   const wfSteps = stepsOfWorkflow(ctx.steps_meta, wf);
   const next: ImportRow = { ...row, hub, category };
-  if (wf !== oldWf && row.stage_step_id !== null) next.stage_step_id = remapStepId(row.stage_step_id, wf);
+  const known = new Set(wfSteps.map((st) => st.step_id));
+  if (wf !== oldWf && row.stage_step_id !== null) next.stage_step_id = remapStepId(row.stage_step_id, wf, known);
   const categoryChanged = category !== row.category;
   if (!categoryChanged && wf === oldWf) return next;
   const labels = categoryChanged ? [category] : [row.lead_time_label, category];
@@ -101,7 +107,10 @@ export function withHubOrCategory(
     next.step_weeks = weeksFromLeadTime(lt, wfSteps);
   } else if (wf !== oldWf) {
     const remapped: Record<string, number> = {};
-    for (const [id, w] of Object.entries(row.step_weeks)) remapped[remapStepId(id, wf)] = w;
+    for (const [id, w] of Object.entries(row.step_weeks)) {
+      const to = remapStepId(id, wf, known);
+      if (to !== null) remapped[to] = w;
+    }
     next.step_weeks = remapped;
   }
   return next;

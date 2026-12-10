@@ -6,6 +6,7 @@
 import { formatPlanWeek, formatWeek } from '@/lib/format';
 
 import type { GanttStepRow } from '../api/types';
+import { PASSED_STEP_TEXT } from './passed-step';
 import { durationSourceSuffix } from './step-duration-source';
 import { gapChipText } from './step-gap';
 import { calendarRangePhrase, workWeeksPhrase } from './step-weeks-copy';
@@ -24,6 +25,9 @@ export function stepBarTitle(
   /** P32-R04: week text (default `formatPlanWeek`; the Workflow waterfall names next year's weeks). */
   fmt: (week: number) => string = formatPlanWeek,
 ): string {
+  // P63 (ADR 0072): a passed step is a 0-length marker — no weeks of work,
+  // no planned range, no room; only the marker week the project moved past it.
+  if (s.passed) return passedStepTitle(s);
   const parts = [s.step_name];
   if (planned) parts.push(`planned ${calendarRangePhrase(planned.startWeek, planned.endWeek, fmt)}`);
   // P33 (ADR 0048): the template gap copied to the project, served signed.
@@ -36,7 +40,32 @@ export function stepBarTitle(
   if (actual) parts.push(`actual ${fmt(actual.startWeek)}–${fmt(actual.endWeek)}`);
   const room = roomPhrase(s);
   if (room !== null) parts.push(room);
+  const leaders = leaderSegmentsPhrase(s, fmt);
+  if (leaders !== null) parts.push(leaders);
+  // P65 (R65-9): a frozen / fixed row covering a week no leader covers.
+  if (s.no_leader) parts.push(NO_LEADER_WEEKS_TEXT);
   return parts.join(' · ');
+}
+
+/** P65 (ADR 0074, R65-9): hover text for the served `no_leader` flag. */
+export const NO_LEADER_WEEKS_TEXT = 'No leader in some weeks';
+
+/**
+ * P65 (ADR 0074, R65-8): a design step that crosses a leader handover names
+ * each leader's weeks — "Leader: Anna (W10–W14), Ben (W15–W18)". Served
+ * `leader_segments` only; null when there are none (one leader).
+ */
+export function leaderSegmentsPhrase(
+  s: Pick<GanttStepRow, 'leader_segments'>,
+  fmt: (week: number) => string = formatPlanWeek,
+): string | null {
+  const segs = s.leader_segments;
+  if (!segs || segs.length === 0) return null;
+  const items = segs.map((g) => {
+    const range = g.from_week === g.to_week ? fmt(g.from_week) : `${fmt(g.from_week)}–${fmt(g.to_week)}`;
+    return `${g.engineer_name} (${range})`;
+  });
+  return `Leader: ${items.join(', ')}`;
 }
 
 /**
@@ -53,4 +82,16 @@ export function roomPhrase(s: GanttStepRow): string | null {
       : `Room booked ${formatWeek(s.room_start_week)}–${formatWeek(s.room_end_week)}`;
   }
   return s.lab_hold_weeks === 0 ? 'no room' : null;
+}
+
+/**
+ * P63 (ADR 0072, API_CONTRACT_P63 §2): a passed step's hover text — "Prototype
+ * build · Passed (not recorded) — the project has already moved past this step
+ * · marker W41 '26". The marker week is the served `planned_start_week`
+ * (= `planned_end_week`); no week count is named.
+ */
+export function passedStepTitle(s: GanttStepRow): string {
+  const parts = [s.step_name, PASSED_STEP_TEXT];
+  if (s.planned_start_week != null) parts.push(`marker ${formatWeek(s.planned_start_week)}`);
+  return parts.join(' · ');
 }

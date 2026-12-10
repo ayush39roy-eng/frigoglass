@@ -32,6 +32,7 @@ const hubs: Hub[] = [
 
 function oemProject(overrides: Partial<ProjectRead> = {}): ProjectRead {
   return {
+    has_leader_schedule: false,
     priority_applicable: true,
     id: 'p-oem', name: 'HCK cooler', external_code: null, hub_id: 'h-hck', leader_engineer_id: 'eng-dim',
     leader_is_provisional: true, category: 'B-OEM', type: 'RC', priority: 'P2', status: 'In Queue', frozen: false,

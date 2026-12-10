@@ -27,6 +27,8 @@ export function settingsFixture(): WorkflowSettings {
     kind,
     sequence_order: i + 1,
     predecessor_ids: i === 0 ? [] : [`PDD-${PDD[i - 1]![0]}`],
+    // P64 (ADR 0073): the 14 workbook steps; none added.
+    added: false,
   }));
   return {
     workflows: [{ id: 'PDD', name: 'Frigoglass in-house', steps }],

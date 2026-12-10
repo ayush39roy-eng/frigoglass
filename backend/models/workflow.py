@@ -111,7 +111,8 @@ class WorkflowStepTemplate(TimestampMixin, Base):
         ),
         nullable=False,
     )
-    #: 1-14 within a workflow. Unique per `(workflow_id, sequence_order)`.
+    #: 1..26 within a workflow (14 seeded; ADR 0073 R64-2: a Super Admin
+    #: adds O–Z). Unique per `(workflow_id, sequence_order)`.
     sequence_order: Mapped[int] = mapped_column(Integer, nullable=False)
     predecessor_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
 
@@ -120,7 +121,8 @@ class WorkflowStepTemplate(TimestampMixin, Base):
     lead_times: Mapped[list[WorkflowLeadTime]] = relationship(back_populates="step_template")
 
     __table_args__ = (
-        CheckConstraint("sequence_order BETWEEN 1 AND 14", name="sequence_order_range"),
+        # ADR 0073 (migration p73a_added_steps): 1..26.
+        CheckConstraint("sequence_order BETWEEN 1 AND 26", name="sequence_order_range"),
         UniqueConstraint(
             "workflow_id", "sequence_order", name="uq_workflow_step_templates_workflow_sequence"
         ),

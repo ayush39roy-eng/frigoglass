@@ -43,6 +43,7 @@ from models.project_access import ProjectAccessGrant
 from models.schedule import ScheduleRun, ScheduleRunProjectStep
 from models.workflow import ProjectWorkflowStep
 from services.hub_scope import is_engineer_self_scoped
+from services.run_row_leaders import books_engineer_filter
 from services.tracking import DueStage
 
 _WRITE_GRANTS = frozenset({ProjectAccessRole.EDITOR, ProjectAccessRole.ADMIN})
@@ -168,7 +169,8 @@ def candidate_filter(
                 Project.id.in_(
                     select(ScheduleRunProjectStep.project_id).where(
                         ScheduleRunProjectStep.schedule_run_id == active_run.id,
-                        ScheduleRunProjectStep.assigned_engineer_id == eid,
+                        # ADR 0074 (R65-8): as assignee or segment leader.
+                        books_engineer_filter(eid),
                     )
                 )
             )

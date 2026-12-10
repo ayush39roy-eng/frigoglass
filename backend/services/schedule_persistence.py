@@ -102,6 +102,12 @@ from scheduling.workflow import canonical_categories, is_valid_fte
 from services import plan_clock
 from services.categories import load_catalog
 from services.notifications import generate_schedule_change_notifications
+from services.project_leaders import (
+    engine_leader_spans,
+    engineer_inactive_weeks,
+    load_leader_schedules,
+    segments_json,
+)
 from services.schedule_readiness import missing_input_fields
 from services.schedule_stale import clear_stale_for_run
 from services.scheduling_settings import horizon_weeks_for
@@ -443,6 +449,9 @@ async def build_schedule_input_from_db(
             # = plan_weeks`, override = `merged_step_override(...)` = None.
             kind=template_kind.get(s.step_template_id),
             lab_hold_weeks=s.plan_lab_hold_weeks,
+            # ADR 0073 R64-8: an added step is outside the split (lead =
+            # its own copy `plan_weeks`, no override).
+            step_id=s.step_template_id,
         )
         # ADR 0071: the project's room weeks on a lab step (None = full; a
         # value stored on a non-lab step is not read, R62-3).
@@ -467,6 +476,10 @@ async def build_schedule_input_from_db(
                 )
             )
 
+    # ADR 0074 (P65, R65-4): each project's leader schedule, `()` without
+    # rows (the default, omitted from the hashed form, so such a project's
+    # input and plan are unchanged).
+    leader_schedules = await load_leader_schedules(db, [p.id for p in project_rows])
     projects = tuple(
         ProjectInput(
             project_id=str(p.id),
@@ -505,8 +518,18 @@ async def build_schedule_input_from_db(
                 workflow_id_for_hub(p.hub.is_oem),
                 template_workflow,
             ),
+            leader_schedule=engine_leader_spans(leader_schedules.get(p.id, ())),
         )
         for p in project_rows
+    )
+    # ADR 0074 (R65-5 "supplies at w"): the inactive week ranges of every
+    # engineer named in a schedule (the engine reads them only for those
+    # projects). Inactive engineers stay out of the input (I43), so their
+    # weeks have no usable leader; an active engineer's closed periods
+    # (deactivated, then reactivated) become `(d + 1, r)`. Engineers in no
+    # schedule keep `()`, so the hashed input is unchanged for them.
+    inactive_weeks = await engineer_inactive_weeks(
+        db, {uuid.UUID(s.engineer_id) for spans in leader_schedules.values() for s in spans}
     )
 
     engineers = tuple(
@@ -519,6 +542,7 @@ async def build_schedule_input_from_db(
             # ADR 0042 §5 (P29-T06): not on the capacity roster = booked but
             # never supply (the what-if engine sums counted engineers only).
             counts_in_capacity=e.counts_in_capacity,
+            inactive_weeks=inactive_weeks.get(e.id, ()),
         )
         for e in engineer_rows
     )
@@ -605,6 +629,9 @@ def run_step_span_fte(
     if step.pinned:
         return None
     if step.assigned_engineer_id is None:
+        return None
+    # ADR 0074 (R65-8): a span across a handover has one FTE per segment.
+    if step.leader_segments:
         return None
     if any(sp.step_id == step.step_id and sp.status == "Done" for sp in project.step_progress):
         return None
@@ -816,6 +843,12 @@ async def persist_schedule_output(
                     # ADR 0071 (I64): the booked room weeks, as-is (None =
                     # full / non-lab, read as `duration_weeks`).
                     lab_hold_weeks=step.lab_hold_weeks,
+                    # ADR 0072 (R63-2 / I68): the engine's passed flag, as-is.
+                    passed=step.passed,
+                    # ADR 0074 (R65-8 / R65-9): the leader per span segment
+                    # (None = one leader) and the uncovered-week flag.
+                    leader_segments=segments_json(step.leader_segments, fte_by_engineer),
+                    no_leader=step.no_leader,
                 )
             )
             if sync_live_workflow_steps:

@@ -316,6 +316,9 @@ class ProjectFilterRow(BaseModel):
     #: the caller. `leader_engineer_id` is an id, not a name, and is served.
     leader_name: str | None
     leader_engineer_id: uuid.UUID | None
+    #: P65 (ADR 0074 R65-1): the project has a leader schedule; its leader is
+    #: changed through `PUT /projects/{id}/leaders` only.
+    has_leader_schedule: bool
     #: First workflow step that is neither Done nor skipped (the active run's
     #: skipped flag, else the ADR 0007 rule) — `services.project_cards`.
     current_step_code: str | None

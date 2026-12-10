@@ -9,6 +9,7 @@ import { calendarYearOf } from '@/lib/format';
 import { farFinishText } from '@/lib/left-out-reason';
 
 import type { GanttProjectRow, GanttStepRow } from '../api/types';
+import { PASSED_SHORT_LABEL, PASSED_STEP_TEXT } from '../lib/passed-step';
 
 /**
  * The outcome / conflict chips for the fixed badge column to the right of the bar
@@ -119,6 +120,23 @@ export function StepRowBadges({ step }: { step: GanttStepRow }): React.JSX.Eleme
           data-testid="skipped-chip"
         >
           n/a
+        </Badge>
+      </div>
+    );
+  }
+  // P63 (ADR 0072): the served `passed` flag — a Not Started step the project
+  // has already moved past; it books nothing and has no other flag to show.
+  if (step.passed) {
+    return (
+      <div className="flex flex-wrap items-center justify-end gap-1">
+        <Badge
+          tone="outline"
+          className="border-dashed text-text-muted"
+          title={PASSED_STEP_TEXT}
+          data-testid="passed-chip"
+        >
+          {PASSED_SHORT_LABEL}
+          <span className="sr-only">{` (not recorded) — the project has already moved past this step`}</span>
         </Badge>
       </div>
     );

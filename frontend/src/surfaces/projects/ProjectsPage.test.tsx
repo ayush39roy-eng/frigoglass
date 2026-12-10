@@ -118,6 +118,7 @@ function row(id: string, overrides: Partial<ProjectFilterRow> = {}): ProjectFilt
 }
 
 const project: ProjectRead = {
+  has_leader_schedule: false,
   priority_applicable: true,
   id: P1,
   name: 'Cooler A',

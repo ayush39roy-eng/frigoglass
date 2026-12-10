@@ -210,7 +210,7 @@ export default function GanttPage(): React.JSX.Element {
   const title = TIMELINE_SURFACE?.title ?? 'Project Execution Timeline';
   const description =
     TIMELINE_SURFACE?.summary ??
-    'Hand-built virtualized Gantt: 14 workflow steps per project from the plan year to the last finish of the plan.';
+    'Hand-built virtualized Gantt: the workflow steps of each project from the plan year to the last finish of the plan.';
 
   const denied = authKind([ganttQuery.error]);
   const rows = React.useMemo<GanttProjectRow[]>(
@@ -284,6 +284,12 @@ export default function GanttPage(): React.JSX.Element {
   const stepNames = React.useMemo(() => {
     const out = new Map<string, string>();
     for (const r of rows) for (const st of r.steps) if (!out.has(st.step_id)) out.set(st.step_id, st.step_name);
+    return out;
+  }, [rows]);
+  // P64: the served display order of each step, for the step-count chips.
+  const stepOrder = React.useMemo(() => {
+    const out = new Map<string, number>();
+    for (const r of rows) for (const st of r.steps) if (!out.has(st.step_id)) out.set(st.step_id, st.sequence_order);
     return out;
   }, [rows]);
 
@@ -491,7 +497,7 @@ export default function GanttPage(): React.JSX.Element {
                   {!data.has_active_schedule_run ? (
                     <EmptyState
                       title="No schedule computed yet"
-                      description="No active schedule run exists. Once the schedule is calculated, each project's 14 workflow steps will appear here as planned bars — sourced directly from that run."
+                      description="No active schedule run exists. Once the schedule is calculated, each project's workflow steps will appear here as planned bars — sourced directly from that run."
                     />
                   ) : data.rows.length === 0 ? (
                     <EmptyState
@@ -510,6 +516,7 @@ export default function GanttPage(): React.JSX.Element {
                           counts={data.current_step_counts ?? {}}
                           week={data.current_week ?? null}
                           names={stepNames}
+                          order={stepOrder}
                         />
                       ) : null}
                       <GanttChart

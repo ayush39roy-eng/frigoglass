@@ -8,7 +8,8 @@ shared function that already serves it elsewhere; nothing is recomputed:
   (I13). The Workspace's `unscheduled` (no outcome) is served as `null`;
 - progress: `services.progress.project_progress_pct` over the live percents
   with effective durations and skipped steps weighted 0, exactly as the
-  Workspace computes it (I12, ruling 3);
+  Workspace computes it (I12, ruling 3); a passed step (ADR 0072) counts as
+  complete and is never the current stage;
 - score / band / hard gates: the cached `PriorityScore` the Matrix serves
   (`weighted_score`, `suggested_band`, `hard_gates`);
 - tracking status: `services.tracking` (ADR 0021 §4).
@@ -31,6 +32,7 @@ from models.project import Project
 from models.schedule import ScheduleRun, ScheduleRunProjectOutcome, ScheduleRunProjectStep
 from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate
 from scheduling import booked_hold_weeks
+from services.passed_steps import live_passed_step_ids, run_row_books_nothing
 from services.progress import project_progress_pct
 from services.schedule_readiness import served_outcome_label
 from services.tracking import TrackingStatus, due_stages_for, status_from_due_stages
@@ -110,6 +112,8 @@ async def build_project_cards(
     templates = {
         t.id: t for t in (await db.execute(select(WorkflowStepTemplate))).scalars().all()
     }
+    kind_by_id = {sid: t.kind for sid, t in templates.items()}
+    predecessors_by_id = {sid: tuple(t.predecessor_ids or ()) for sid, t in templates.items()}
     live_by_project: dict[uuid.UUID, list[ProjectWorkflowStep]] = defaultdict(list)
     for row in (
         await db.execute(
@@ -177,6 +181,11 @@ async def build_project_cards(
         calculated = {WorkflowStepKind.DESIGN: 0, WorkflowStepKind.LAB: 0}
         # ADR 0046 OR-1: the kinds that follow the project's own figure.
         own_kinds = row_own_effort_kinds(live_rows, templates)
+        # ADR 0072 (R63-3): passed steps count as complete (I12) and are
+        # never the current stage; from the live rows, like the current stage.
+        passed = live_passed_step_ids(
+            project, live_rows, kinds=kind_by_id, predecessors=predecessors_by_id
+        )
         for row in live_rows:
             template = templates.get(row.step_template_id)
             kind = template.kind if template is not None else WorkflowStepKind.DESIGN
@@ -198,14 +207,19 @@ async def build_project_cards(
                 calculated[kind] += weeks
             weighted.append(
                 (
-                    row.percent_complete,
+                    100 if row.step_template_id in passed else row.percent_complete,
                     row_effective_weeks(
                         row, kind, project.certification_testing_required, own_effort=own_effort
                     ),
                 )
             )
             skipped = (run_step.skipped if run_step is not None else False) or live_skipped
-            if current is None and not skipped and row.status != WorkflowStepStatus.DONE:
+            if (
+                current is None
+                and not skipped
+                and row.step_template_id not in passed
+                and row.status != WorkflowStepStatus.DONE
+            ):
                 current = CurrentStage(
                     step_id=row.step_template_id,
                     step_name=template.name if template is not None else row.step_template_id,
@@ -229,7 +243,9 @@ async def build_project_cards(
             progress_pct=progress,
             current_stage=current,
             tracking_status=status_from_due_stages(due.get(project.id, []), current_week),
-            run_step_ranges=tuple((s.start_week, s.end_week) for s in run_steps if not s.skipped),
+            run_step_ranges=tuple(
+                (s.start_week, s.end_week) for s in run_steps if not run_row_books_nothing(s)
+            ),
             in_active_run=outcome is not None,
             design_weeks_calculated=calculated[WorkflowStepKind.DESIGN],
             lab_weeks_calculated=calculated[WorkflowStepKind.LAB],

@@ -662,7 +662,7 @@ def scenario_two_frozen_projects_chamber_overlap() -> None:
 
 
 def real_seed_dataset() -> None:
-    """The full real 46-project P1-T03 seed dataset, canonical 14-step
+    """The full real 46-project P1-T03 seed dataset, canonical seeded
     template -- confirms the model solves within its deterministic budget
     and `validate_invariants` reports zero violations at
     realistic scale, not just on small hand-traced fixtures. Self-contained

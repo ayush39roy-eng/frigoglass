@@ -110,6 +110,28 @@ export interface GanttStepRow {
    *  both null when nothing is held (h = 0, skipped, not placed). */
   room_start_week: number | null;
   room_end_week: number | null;
+  /** P63 (ADR 0072, API_CONTRACT_P63 §2): the active run's row is PASSED —
+   *  a Not Started step the project has already moved beyond. It books
+   *  nothing; `planned_start_week == planned_end_week` = the marker week and
+   *  `duration_weeks` is 0. Drawn as a 0-length marker "Passed (not
+   *  recorded)", never with a week count. `status` stays the stored
+   *  Not Started (R63-4). Never derived here. */
+  passed: boolean;
+  /** P65 (ADR 0074, R65-8): the leader per week range of a design step whose
+   *  span crosses a leader handover; null otherwise (one leader for the whole
+   *  span). Served; the hover text lists it, nothing else reads it. */
+  leader_segments: GanttLeaderSegment[] | null;
+  /** P65 (ADR 0074, R65-9): a frozen / fixed row whose span covers a week no
+   *  leader covers (that week books nobody). Served; the hover text says so. */
+  no_leader: boolean;
+}
+
+/** P65 (R65-8): one leader's weeks inside a step's span, INCLUSIVE. */
+export interface GanttLeaderSegment {
+  engineer_id: string;
+  engineer_name: string;
+  from_week: number;
+  to_week: number;
 }
 
 /** P40 (R40-2): served reason a step's pin cannot be set. */

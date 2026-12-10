@@ -62,10 +62,29 @@ export const API_ERROR_MESSAGES: Record<string, string> = {
   SELF_REFERENCE: 'A step cannot depend on itself.',
   BAD_PREDECESSOR: 'A predecessor is not a step of this workflow.',
   EMPTY_PREDECESSORS: 'Every step except the first must start after at least one other step.',
-  BAD_STEP_SET: 'The save must list exactly the 14 steps of this workflow. Reload and try again.',
+  BAD_STEP_SET: 'The save must list every step of this workflow. Reload and try again.',
+  // P64 (ADR 0073): Super Admin adds a step (`POST /workflow-settings/steps/{workflow_id}`).
+  STEP_LIMIT: 'This workflow already has 26 steps (A to Z), so no more steps can be added.',
+  DUPLICATE_STEP_NAME: 'This workflow already has a step with that name. Choose a different name.',
+  BAD_CODE: 'The step code must start with a capital letter and use only capital letters, digits and underscores (up to 30 characters).',
+  UNKNOWN_CATEGORY: 'One of the categories is not part of this workflow. Reload the page and try again.',
+  BAD_WEEKS: 'Weeks must be whole numbers from 0 to 104 for every category.',
+  LAB_HOLD_NOT_LAB: 'Room weeks can only be set on a lab step.',
+  LAB_HOLD_RANGE: 'Room weeks must be between 0 and the step’s weeks for that category, or Full.',
   KIND_IN_USE: 'This step is still listed as an allowed stage on a chamber. Remove it from those chambers (Capacity Planning) before changing its kind away from Lab.',
   WORKFLOW_CHANGE_WITH_PROGRESS: 'Projects already have progress recorded on this workflow, so this change is refused. Clear or finish that progress first, or leave the step as it is.',
   BAD_CALENDAR: 'The leave and holiday days add up to the whole year. Reduce them so at least some working weeks remain.',
+  // P65 (ADR 0074, R65-1 / R65-2): the leader schedule (`PUT /projects/{id}/leaders`)
+  // and the single-leader edit on a project that has one.
+  LEADER_SCHEDULE_SET:
+    'This project has a leader schedule, so its leader is set there. A Super Admin changes it in the Leaders section of the project page.',
+  LEADER_RANGES_OVERLAP: 'The leaders’ weeks overlap. Each leader must end before the next one starts.',
+  LEADER_OPEN_NOT_LAST: 'Only the last leader (by weeks) can be open-ended.',
+  LEADER_BAD_RANGE:
+    'Each leader needs a From week, a To week on or after it (or Open on the last leader), and a % of time from 1 to 100.',
+  LEADER_INACTIVE: 'One of the leaders is inactive. Choose an active engineer.',
+  LEADER_UNKNOWN: 'One of the leaders could not be found. Reload the page and choose again.',
+  LEADER_TOO_MANY: 'A project can have at most 8 leaders.',
   // Projects (P9 §6)
   CATEGORY_WORKFLOW_MISMATCH: "That category does not belong to this hub's workflow (OEM hubs use A-OEM / B-OEM / C-OEM).",
   // Workspace (P9 §7)

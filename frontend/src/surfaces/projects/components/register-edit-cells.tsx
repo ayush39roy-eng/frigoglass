@@ -290,6 +290,7 @@ export function LeaderSelect({
   changed,
   label,
   invalid = false,
+  lockedReason = null,
   onChange,
 }: {
   value: string | null;
@@ -300,6 +301,9 @@ export function LeaderSelect({
   changed: boolean;
   label: string;
   invalid?: boolean;
+  /** P65 (ADR 0074, R65-1): why the single leader cannot change here
+   *  ("Set by the leader schedule"); the select is then disabled. */
+  lockedReason?: string | null;
   onChange: (next: string | null) => void;
 }): React.JSX.Element {
   const list = options ?? [];
@@ -313,6 +317,8 @@ export function LeaderSelect({
         aria-label={`Design resource (leader) of ${label}`}
         aria-invalid={invalid ? true : undefined}
         aria-busy={loading ? true : undefined}
+        disabled={lockedReason !== null}
+        title={lockedReason ?? undefined}
         data-changed={changed ? 'true' : undefined}
         data-testid="leader-select"
         onChange={(e) => onChange(e.currentTarget.value === UNASSIGNED ? null : e.currentTarget.value)}

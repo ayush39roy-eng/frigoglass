@@ -88,6 +88,53 @@ def spread_effort(
     return {w: per_week for w in range(start_week, end_week + 1)}
 
 
+def segment_fte_by_week(leader_segments: Any) -> dict[int, float] | None:
+    """P65-R01: `{week: fte}` from a run row's stored `leader_segments`
+    (each segment's `fte`, stored at run time). None when the row has no
+    segments or any segment lacks a usable `fte` (then the even spread
+    applies, as for rows persisted before P65-R01). Weeks no segment covers
+    are absent (they book nobody)."""
+
+    if not leader_segments:
+        return None
+    out: dict[int, float] = {}
+    for seg in leader_segments:
+        try:
+            fte = float(seg["fte"])
+            frm, to = int(seg["from_week"]), int(seg["to_week"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not fte > 0:
+            return None
+        for w in range(frm, to + 1):
+            out[w] = fte
+    return out or None
+
+
+def spread_by_fte(
+    first_week: int, last_week: int, amount: float, fte_by_week: Mapping[int, float]
+) -> dict[int, float]:
+    """P65-R01 (R65-8 as amended): `amount` of effort over `first_week ..
+    last_week` at each week's leader FTE, the remainder on the last week that
+    has a leader, so the values sum to `amount` and no week books more than
+    its leader's FTE (the engine ends the span at the first week where the
+    cumulative FTE reaches the effort). A week without a leader books 0. With
+    no led week at all, the even spread."""
+
+    weeks = range(first_week, last_week + 1)
+    led = [w for w in weeks if fte_by_week.get(w, 0) > 0]
+    if amount <= 0 or not led:
+        return {} if amount <= 0 else {w: amount / len(weeks) for w in weeks}
+    out: dict[int, float] = dict.fromkeys(weeks, 0.0)
+    left = float(amount)
+    for w in led[:-1]:
+        take = min(fte_by_week[w], left)
+        out[w] = take
+        left -= take
+    out[led[-1]] = left
+    return out
+
+
 def _snapshot_predecessors(snapshot: dict[str, Any] | None) -> dict[str, tuple[str, ...]]:
     out: dict[str, tuple[str, ...]] = {}
     if not snapshot:
@@ -186,8 +233,23 @@ async def weekly_effort_for_rows(
         if r.skipped or r.duration_weeks <= 0:
             out[r.id] = {}
             continue
+        # P65-R01 (R65-8 as amended): a handover row of a non-frozen project,
+        # not pinned and not Done, books each week at that week's leader
+        # FTE. Frozen, Done and pinned rows keep the even spread (I10).
+        live = progress.get((r.project_id, r.step_template_id))
+        fte_weeks = (
+            segment_fte_by_week(getattr(r, "leader_segments", None))
+            if r.project_id not in frozen
+            and not r.pinned
+            and (live is None or live.status != WorkflowStepStatus.DONE)
+            else None
+        )
         if r.id not in tail_ids:
-            out[r.id] = spread_effort(r.start_week, r.end_week, r.duration_weeks)
+            out[r.id] = (
+                spread_by_fte(r.start_week, r.end_week, r.duration_weeks, fte_weeks)
+                if fte_weeks is not None
+                else spread_effort(r.start_week, r.end_week, r.duration_weeks)
+            )
             continue
         p = progress[(r.project_id, r.step_template_id)]
         mine = ends[r.project_id]
@@ -195,16 +257,40 @@ async def weekly_effort_for_rows(
         tail_start = max(
             run.current_week, (max(pred_ends) + 1) if pred_ends else r.start_week, r.start_week
         )
+        remaining = derive_remaining(
+            r.duration_weeks, p.percent_complete, p.remaining_weeks_override
+        )
+        if fte_weeks is not None:
+            out[r.id] = _tail_by_fte(r, tail_start, remaining, fte_weeks)
+            continue
         out[r.id] = spread_effort(
             r.start_week,
             r.end_week,
             r.duration_weeks,
             tail_start_week=tail_start,
-            remaining_weeks=derive_remaining(
-                r.duration_weeks, p.percent_complete, p.remaining_weeks_override
-            ),
+            remaining_weeks=remaining,
         )
     return out
+
+
+def _tail_by_fte(
+    r: ScheduleRunProjectStep, tail_start: int, remaining: int, fte_weeks: Mapping[int, float]
+) -> dict[int, float]:
+    """P65-R01: an In Progress / Blocked handover row. The done effort is
+    spread evenly before the tail (as `spread_effort`); the remaining effort
+    goes on the tail at each week's leader FTE. Without a split (no tail
+    inside the row, or nothing done / left) the whole row is FTE-weighted."""
+
+    if r.start_week < tail_start <= r.end_week:
+        tail_len = r.end_week - tail_start + 1
+        left = min(max(remaining, 0), r.duration_weeks, tail_len)
+        done = r.duration_weeks - left
+        if done > 0 and left > 0:
+            past_len = tail_start - r.start_week
+            out = {w: done / past_len for w in range(r.start_week, tail_start)}
+            out.update(spread_by_fte(tail_start, r.end_week, left, fte_weeks))
+            return out
+    return spread_by_fte(r.start_week, r.end_week, r.duration_weeks, fte_weeks)
 
 
 def effort_from(weekly: Mapping[int, float], first_week: int) -> float:

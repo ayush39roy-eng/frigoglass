@@ -46,7 +46,8 @@ MAX_NUM_PROJECTS = 100
 MAX_EXCLUDED_PLAN_PROJECTS = 2000
 
 _RowKey = Annotated[str, Field(pattern=r"^row-\d{1,7}$")]
-_StepId = Annotated[str, Field(pattern=r"^(PDD|OEM)-[A-N]$")]
+#: ADR 0073 (R64-2): every step-id pattern accepts `[A-Z]` (O–Z are added steps).
+_StepId = Annotated[str, Field(pattern=r"^(PDD|OEM)-[A-Z]$")]
 _Id = Annotated[str, Field(min_length=1, max_length=64)]
 _Raw = Annotated[str, Field(max_length=200)]
 _Weeks = Annotated[int, Field(ge=0, le=104)]
@@ -121,7 +122,7 @@ class ImportRow(_Strict):
     complexity: str | None = Field(default=None, max_length=20)
     est_duration_months: str | None = Field(default=None, max_length=40)
     certification_testing_required: bool = True
-    step_weeks: dict[_StepId, _Weeks] = Field(max_length=14)
+    step_weeks: dict[_StepId, _Weeks] = Field(max_length=26)
     include: bool = True
     #: ADR 0061 (R49-2, R49-6): the most urgent band column saying Yes, for
     #: display and audit only. Simulate never re-derives `priority` from it.

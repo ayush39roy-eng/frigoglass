@@ -106,6 +106,22 @@ window (`_book_anchored`). `h = 0` books no chamber and is never `no_chamber`.
 The row reports `h` in `StepSchedule.lab_hold_weeks` (None for a full hold).
 With every hold None every run is byte-identical to before P62.
 
+Several leaders by week range (ADR 0074, R65-4 ... R65-9; DOMAIN_RULES
+"Several leaders by week range"): a project with a non-empty
+`ProjectInput.leader_schedule` books, for each design week, the leader whose
+row covers it (`scheduling.leaders.LeaderTimeline`). A Not Started design step
+is searched by `_search_scheduled_design`: from start `s` it grows week by
+week, adding the covering leader's FTE (exact decimals), until the effort is
+done; every week must be covered by a leader who is free, active and at FTE >
+0, else the next start after the failing week is tried (equivalent to trying
+`s + 1`). With one leader the span is `ceil(d / fte)`. No start before the
+horizon: LEFT_OUT, with `no_leader` when no row covers the remaining weeks.
+Fixed placements (frozen spans, Done spans, pins, In Progress tails) book
+`leader(w)` per week (`_book_fixed_design`); a week no row covers books
+nobody and flags the row `no_leader` (R65-9). Rows carry `leader_segments`
+(R65-8). A project without a schedule takes none of these paths (R65-4), so
+every pre-P65 run is byte-identical.
+
 No DB access, no network access, no filesystem access, no randomness, no
 wall-clock dependence. Every collection this module iterates is explicitly
 sorted before iteration.
@@ -114,10 +130,11 @@ sorted before iteration.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import domain_constants as dc
 from scheduling import hubs
+from scheduling.leaders import LeaderTimeline, Segment
 from scheduling.types import (
     ChamberInput,
     EngineerInput,
@@ -201,6 +218,44 @@ def _cat_not_allowed(
         )
         return not ("OEM" in allowed or oem_cat_ok)
     return project.category not in allowed
+
+
+def resolve_leader(
+    project: ProjectInput, engineers_by_id: Mapping[str, EngineerInput]
+) -> EngineerInput | None:
+    """The engineer a project is walked with, or None (`no_leader`, nothing
+    booked). Without a leader schedule: `leader_engineer_id` (unchanged).
+    ADR 0074: with one, the current leader when it is one of the schedule's
+    resolving engineers, else the first resolving engineer in row order;
+    None when no row's engineer is in the run input. Design weeks are booked
+    per week from the timeline, never from this engineer."""
+
+    if project.leader_schedule:
+        engs = LeaderTimeline.of(project, engineers_by_id).resolving_engineers()
+        if not engs:
+            return None
+        current = engineers_by_id.get(project.leader_engineer_id or "")
+        return current if current is not None and current in engs else engs[0]
+    if not project.leader_engineer_id:
+        return None
+    return engineers_by_id.get(project.leader_engineer_id)
+
+
+def project_cat_not_allowed(
+    project: ProjectInput,
+    leader: EngineerInput,
+    engineers_by_id: Mapping[str, EngineerInput],
+    category_workflow: Mapping[str, str] | None = None,
+) -> bool:
+    """CAT_NOT_ALLOWED for the walk: the single leader, or (ADR 0074) any
+    resolving leader of the schedule (a warning only)."""
+
+    if project.leader_schedule:
+        return any(
+            _cat_not_allowed(project, e, category_workflow)
+            for e in LeaderTimeline.of(project, engineers_by_id).resolving_engineers()
+        )
+    return _cat_not_allowed(project, leader, category_workflow)
 
 
 def _band_rank_key(band_rank: int | None) -> tuple[int, int]:
@@ -319,6 +374,9 @@ class _Placement:
     chamber_id: str | None
     # ADR 0071: the row's `StepSchedule.lab_hold_weeks` (None = full / not lab).
     lab_hold_weeks: int | None = None
+    # ADR 0074 (R65-8 / R65-9): the row's `leader_segments` / `no_leader`.
+    leader_segments: tuple[Segment, ...] | None = None
+    no_leader: bool = False
 
 
 class _ResourceState:
@@ -432,6 +490,11 @@ class RunContext:
     # excluded before validation (input order; outcomes are emitted by id).
     # Never in `ordered`, `plans` or `scheduling_order`.
     not_scheduled: tuple[ProjectInput, ...] = ()
+    # ADR 0074: the leader timeline of every project with a leader schedule.
+    timelines: Mapping[str, LeaderTimeline] = field(default_factory=dict)
+
+    def timeline(self, project: ProjectInput) -> LeaderTimeline | None:
+        return self.timelines.get(project.project_id)
 
 
 def prepare_run(schedule_input: ScheduleInput) -> RunContext:
@@ -489,6 +552,11 @@ def prepare_run(schedule_input: ScheduleInput) -> RunContext:
         excluded=tuple(excluded),
         categories=categories,
         not_scheduled=tuple(not_scheduled),
+        timelines={
+            p.project_id: LeaderTimeline.of(p, engineers_by_id)
+            for p in schedulable
+            if p.leader_schedule
+        },
     )
 
 
@@ -709,9 +777,10 @@ def prebook_anchored_steps(
         plan = ctx.plans[project.project_id]
         if plan.data_error is not None or not (plan.progress_tracked or plan.pinned_step_ids):
             continue
-        leader = ctx.engineers_by_id.get(project.leader_engineer_id or "")
+        leader = resolve_leader(project, ctx.engineers_by_id)
         if leader is None:
             continue  # no_leader -> LEFT_OUT with nothing booked (unchanged)
+        timeline = ctx.timeline(project)
         region = _lab_region_for_hub(project.hub)
         frontier = first_step_frontier(project, current_week)
         pins = pin_windows(plan, current_week) if plan.pinned_step_ids else {}
@@ -739,6 +808,14 @@ def prebook_anchored_steps(
             if sp.skipped:
                 if release is not None:
                     _know(known_g, known_starts, sp, release, release, release)
+                continue
+            if sp.passed:
+                # ADR 0072 (R63-2): a fixed, zero-length row at the marker week
+                # that books nothing; complete for precedence.
+                assert sp.passed_marker_week is not None
+                marker = sp.passed_marker_week
+                placed[sid] = _Placement(marker, marker, None, None)
+                _know(known_g, known_starts, sp, marker, marker, release)
                 continue
             if sid in plan.held_step_ids:
                 # Held: not placed here (see _schedule_one_project); its end is
@@ -774,6 +851,7 @@ def prebook_anchored_steps(
                     win.end_week,
                     project_id=project.project_id,
                     consume_from=current_week,
+                    timeline=timeline,
                     pinned=True,
                 )
                 if placement is None:
@@ -798,6 +876,7 @@ def prebook_anchored_steps(
                     sp.actual_end_week,
                     project_id=project.project_id,
                     consume_from=current_week,
+                    timeline=timeline,
                 )
                 if placement is None:
                     continue  # no eligible chamber: the walk reports no_chamber / LEFT_OUT
@@ -821,7 +900,9 @@ def prebook_anchored_steps(
                 # ADR 0032: the remaining effort is stretched by the leader's FTE.
                 # ADR 0043: `gate` replaces `pred_end + 1`.
                 tail_start = max(current_week, gate, sp.actual_start_week)
-                tail_end = tail_start + sp.remaining_span - 1
+                tail_end = _tail_end(sp, tail_start, timeline)
+                if tail_end is None:
+                    continue  # ADR 0074: no leader covers it; the walk reports it
                 placement, conflict, over = _book_anchored(
                     ctx,
                     state,
@@ -832,6 +913,7 @@ def prebook_anchored_steps(
                     tail_end,
                     project_id=project.project_id,
                     consume_from=current_week,
+                    timeline=timeline,
                     reported_start=sp.actual_start_week,
                 )
                 if placement is None:
@@ -879,7 +961,7 @@ def _know(
 
     sid = sp.step.step_id
     known_starts[sid] = start
-    if sp.overlap_weeks == 0 and not sp.skipped:
+    if sp.overlap_weeks == 0 and not sp.skipped and not sp.passed:
         known_g[sid] = end
     elif release is not None:
         known_g[sid] = passed_release(sp, end, release)
@@ -907,6 +989,7 @@ def _book_anchored(
     consume_from: int,
     reported_start: int | None = None,
     pinned: bool = False,
+    timeline: LeaderTimeline | None = None,
 ) -> tuple[_Placement | None, bool, bool]:
     """Consume capacity for `[max(start, consume_from) .. end]` regardless of
     conflict (DOMAIN_RULES.md: capacity is only tracked for weeks >=
@@ -934,6 +1017,13 @@ def _book_anchored(
     shown_start = reported_start if reported_start is not None else start
     kind = sp.step.kind
     if kind == "design":
+        if timeline is not None:
+            # ADR 0074 (R65-9): `leader(w)` per week; an uncovered week books nobody.
+            eng, segs, gap, conflict = _book_fixed_design(
+                state, timeline, weeks, shown_start, end, project_id, pinned=pinned
+            )
+            placement = _Placement(shown_start, end, eng, None, leader_segments=segs, no_leader=gap)
+            return placement, conflict, False
         conflict = state.book_engineer(leader.engineer_id, weeks, project_id, pinned=pinned)
         return _Placement(shown_start, end, leader.engineer_id, None), conflict, False
     if kind == "lab":
@@ -951,6 +1041,58 @@ def _book_anchored(
         over = state.book_chamber(chosen, weeks)
         return _Placement(shown_start, end, None, chosen.chamber_id, row_hold), False, over
     return _Placement(shown_start, end, None, None), False, False
+
+
+def _tail_end(sp: StepPlan, tail_start: int, timeline: LeaderTimeline | None) -> int | None:
+    """The end of an In Progress / Blocked tail starting at `tail_start`:
+    `tail_start + remaining_span - 1`, or (ADR 0074, a design step of a
+    project with a leader schedule) `LeaderTimeline.fixed_end` of the
+    remaining effort; None when no leader covers the weeks still needed."""
+
+    if timeline is None or sp.step.kind != "design":
+        return tail_start + sp.remaining_span - 1
+    return timeline.fixed_end(tail_start, sp.remaining)
+
+
+def _book_fixed_design(
+    state: _ResourceState,
+    timeline: LeaderTimeline,
+    weeks: range,
+    start: int,
+    end: int,
+    project_id: str,
+    *,
+    pinned: bool = False,
+) -> tuple[str | None, tuple[Segment, ...] | None, bool, bool]:
+    """ADR 0074 (R65-8 / R65-9): book `leader(w)` for every week of `weeks`
+    regardless of conflict; a week no row covers books nobody. Returns
+    `(assigned_engineer_id, leader_segments, no_leader, eng_conflict)` for
+    the row spanning `start..end`."""
+
+    gap = False
+    conflict = False
+    for wk in weeks:
+        eid = timeline.leader_at(wk)
+        if eid is None:
+            gap = True
+            continue
+        conflict |= state.book_engineer(eid, range(wk, wk + 1), project_id, pinned=pinned)
+    eng, segs = timeline.row_fields(start, end)
+    return eng, segs, gap, conflict
+
+
+def _search_scheduled_design(
+    state: _ResourceState, timeline: LeaderTimeline, earliest: int, effort: int, horizon: int
+) -> tuple[int, int] | str:
+    """ADR 0074 (R65-5): `LeaderTimeline.first_fit` against the run's
+    engineer calendars (a week is blocked when its leader is booked)."""
+
+    return timeline.first_fit(
+        earliest,
+        effort,
+        lambda eid, week: not state.engineer_free(eid, range(week, week + 1)),
+        horizon,
+    )
 
 
 # --- Phase 2 / 4: per-project walk -------------------------------------------------
@@ -972,13 +1114,14 @@ def _schedule_one_project(
     if plan.data_error is not None:
         return _data_error_outcome(project, plan)
 
-    leader = (
-        ctx.engineers_by_id.get(project.leader_engineer_id) if project.leader_engineer_id else None
-    )
+    leader = resolve_leader(project, ctx.engineers_by_id)
     if leader is None:
         return _no_leader_outcome(project, plan, current_week)
+    timeline = ctx.timeline(project)
 
-    cat_not_allowed = _cat_not_allowed(project, leader, ctx.categories.workflow)
+    cat_not_allowed = project_cat_not_allowed(
+        project, leader, ctx.engineers_by_id, ctx.categories.workflow
+    )
     region = _lab_region_for_hub(project.hub)
     frontier = first_step_frontier(project, current_week)
     frozen = project.frozen
@@ -987,6 +1130,7 @@ def _schedule_one_project(
 
     eng_conflict, overlap = pre_flags
     left_out = False
+    no_leader = False  # ADR 0074 (R65-5): LEFT_OUT because no row covers the weeks
     no_chamber_step_id: str | None = None
     ends: dict[str, int] = {}
     starts: dict[str, int] = {}
@@ -1003,6 +1147,8 @@ def _schedule_one_project(
         skipped: bool = False,
         pinned: bool = False,
         hold: int | None = None,
+        segments: tuple[Segment, ...] | None = None,
+        gap: bool = False,
     ) -> None:
         ends[sp.step.step_id] = end
         starts[sp.step.step_id] = start
@@ -1016,12 +1162,15 @@ def _schedule_one_project(
             kind=sp.step.kind,
             start_week=start,
             end_week=end,
-            duration_weeks=0 if skipped else sp.duration,
+            duration_weeks=0 if skipped else sp.row_duration_weeks,
             assigned_engineer_id=eng,
             assigned_chamber_id=ch,
             skipped=skipped,
             pinned=pinned,
             lab_hold_weeks=hold,
+            passed=sp.passed and not skipped,
+            leader_segments=segments,
+            no_leader=gap,
         )
 
     release = frontier - 1
@@ -1033,6 +1182,12 @@ def _schedule_one_project(
 
         if sp.skipped:
             emit(sp, release, release, None, None, skipped=True)
+            continue
+        if sp.passed:
+            # ADR 0072 (R63-2): pre-booked as a zero-length row at its marker
+            # (books nothing); emitted here even when the pre-booking skipped it.
+            assert sp.passed_marker_week is not None
+            emit(sp, sp.passed_marker_week, sp.passed_marker_week, None, None)
             continue
         gate = step_gate(sp, release, (starts[r] for r in plan.start_anchor_ids(sid)), frontier)
 
@@ -1067,6 +1222,8 @@ def _schedule_one_project(
                     pl.chamber_id,
                     pinned=True,
                     hold=pl.lab_hold_weeks,
+                    segments=pl.leader_segments,
+                    gap=pl.no_leader,
                 )
                 continue
             placement, conflict, over = _book_anchored(
@@ -1080,6 +1237,7 @@ def _schedule_one_project(
                 project_id=project.project_id,
                 consume_from=win.start_week if frozen else current_week,
                 pinned=True,
+                timeline=timeline,
             )
             if placement is None:
                 left_out, no_chamber_step_id = True, sid
@@ -1094,6 +1252,8 @@ def _schedule_one_project(
                 placement.chamber_id,
                 pinned=True,
                 hold=placement.lab_hold_weeks,
+                segments=placement.leader_segments,
+                gap=placement.no_leader,
             )
             continue
 
@@ -1106,6 +1266,8 @@ def _schedule_one_project(
                 pl.engineer_id,
                 pl.chamber_id,
                 hold=pl.lab_hold_weeks,
+                segments=pl.leader_segments,
+                gap=pl.no_leader,
             )
             continue
 
@@ -1123,6 +1285,7 @@ def _schedule_one_project(
                 sp.actual_end_week,
                 project_id=project.project_id,
                 consume_from=current_week,
+                timeline=timeline,
             )
             if placement is None:
                 left_out, no_chamber_step_id = True, sid
@@ -1136,6 +1299,8 @@ def _schedule_one_project(
                 placement.engineer_id,
                 placement.chamber_id,
                 hold=placement.lab_hold_weeks,
+                segments=placement.leader_segments,
+                gap=placement.no_leader,
             )
             continue
 
@@ -1155,6 +1320,11 @@ def _schedule_one_project(
                 )
                 continue
             tail_start = max(current_week, gate, sp.actual_start_week)
+            tail_end = _tail_end(sp, tail_start, timeline)
+            if tail_end is None:
+                # ADR 0074: no leader covers the remaining tail.
+                left_out = no_leader = True
+                break
             placement, conflict, over = _book_anchored(
                 ctx,
                 state,
@@ -1162,9 +1332,10 @@ def _schedule_one_project(
                 leader,
                 region,
                 tail_start,
-                tail_start + sp.remaining_span - 1,
+                tail_end,
                 project_id=project.project_id,
                 consume_from=current_week,
+                timeline=timeline,
                 reported_start=sp.actual_start_week,
             )
             if placement is None:
@@ -1179,6 +1350,8 @@ def _schedule_one_project(
                 placement.engineer_id,
                 placement.chamber_id,
                 hold=placement.lab_hold_weeks,
+                segments=placement.leader_segments,
+                gap=placement.no_leader,
             )
             continue
 
@@ -1194,7 +1367,27 @@ def _schedule_one_project(
             w = max(w, sp.start_not_before_week)
         kind = sp.step.kind
 
-        if kind == "design":
+        if kind == "design" and timeline is not None:
+            # ADR 0074 (R65-5 / R65-9): the leader per week.
+            if frozen:
+                eng, segs, gap, conflict = _book_fixed_design(
+                    state, timeline, range(w, w + duration), w, w + duration - 1, project.project_id
+                )
+                eng_conflict |= conflict
+                emit(sp, w, w + duration - 1, eng, None, segments=segs, gap=gap)
+                continue
+            found = _search_scheduled_design(state, timeline, w, sp.duration, horizon)
+            if isinstance(found, str):
+                left_out = True
+                no_leader = found == "no_leader"
+                break
+            start, end = found
+            eng, segs, _gap, _conflict = _book_fixed_design(
+                state, timeline, range(start, end + 1), start, end, project.project_id
+            )
+            emit(sp, start, end, eng, None, segments=segs)
+
+        elif kind == "design":
             if frozen:
                 eng_conflict |= state.book_engineer(
                     leader.engineer_id, range(w, w + duration), project.project_id
@@ -1269,6 +1462,8 @@ def _schedule_one_project(
                     pl.chamber_id,
                     pinned=sid in pins,
                     hold=pl.lab_hold_weeks,
+                    segments=pl.leader_segments,
+                    gap=pl.no_leader,
                 )
 
     manual_overlap = False
@@ -1280,7 +1475,8 @@ def _schedule_one_project(
                 manual_overlap = True
 
     steps_tuple = tuple(sorted(steps_out.values(), key=lambda s: (s.sequence_order, s.step_id)))
-    non_skipped = [s for s in steps_tuple if not s.skipped]
+    # ADR 0072 (I68): a passed row's marker is not part of the project's span.
+    non_skipped = [s for s in steps_tuple if not s.skipped and not s.passed]
     start_week = min((s.start_week for s in non_skipped), default=None)
     end_week = max((s.end_week for s in non_skipped), default=None)
     held = bool(plan.held_step_ids)
@@ -1297,7 +1493,7 @@ def _schedule_one_project(
         within_year_week=si.within_year_week,
     )
 
-    unconstrained = unconstrained_end_week(plan, current_week)
+    unconstrained = unconstrained_end_week(plan, current_week, timeline)
     return ProjectScheduleOutcome(
         project_id=project.project_id,
         excluded=False,
@@ -1307,7 +1503,7 @@ def _schedule_one_project(
         cat_not_allowed=cat_not_allowed,
         spillover=spillover,
         within_year=within_year,
-        no_leader=False,
+        no_leader=no_leader,
         no_chamber_step_id=no_chamber_step_id,
         steps=steps_tuple,
         start_week=start_week,

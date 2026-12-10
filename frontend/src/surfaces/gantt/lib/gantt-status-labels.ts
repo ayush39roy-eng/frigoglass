@@ -2,6 +2,7 @@ import { outcomeLabelForDisplay } from '@/components/shared/project-outcome-chip
 import { BAND_OUTCOME_META, nonCountingOutcome, SCHEDULE_OUTCOME_META } from '@/components/shared/schedule-outcome-meta';
 
 import type { GanttProjectRow, GanttStepRow } from '../api/types';
+import { PASSED_STATUS_LABEL } from './passed-step';
 
 /**
  * P19-R02: the same served flags as words, for the narrow (phone) layout where
@@ -30,6 +31,8 @@ export function projectStatusLabels(project: GanttProjectRow): string[] {
 
 export function stepStatusLabels(step: GanttStepRow): string[] {
   if (step.skipped) return ['Skipped (n/a)'];
+  // P63 (ADR 0072): the served flag wins over the stored Not Started status.
+  if (step.passed) return [PASSED_STATUS_LABEL];
   const out: string[] = [];
   if (step.status === 'Blocked') out.push('On Hold');
   if (step.eng_conflict) out.push(SCHEDULE_OUTCOME_META.ENG_CONFLICT.label);

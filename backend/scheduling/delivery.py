@@ -318,7 +318,17 @@ def tail_flags(
         (s.assigned_engineer_id, s.end_week)
         for o in output.project_outcomes
         for s in o.steps
-        if s.kind == "design" and not s.skipped and s.assigned_engineer_id is not None
+        if s.kind == "design"
+        and not s.skipped
+        and s.assigned_engineer_id is not None
+        and s.leader_segments is None
+    ] + [
+        # ADR 0074 (R65-8): a row across a handover books each segment's leader.
+        (eid, seg_end)
+        for o in output.project_outcomes
+        for s in o.steps
+        if s.kind == "design" and not s.skipped and s.leader_segments is not None
+        for eid, _seg_start, seg_end in s.leader_segments
     ]
     leaders = [(p.project_id, p.leader_engineer_id) for p in schedule_input.projects]
     return far, leader_tails(

@@ -104,11 +104,14 @@ describe('step colour map (P40-T01)', () => {
     }
   });
 
-  it('unknown codes fall back to their sequence slot; helpers name the slot', () => {
+  it('P64: unknown codes (added steps O..Z) take the neutral fallback slot 0, never a workbook slot', () => {
     expect(isStepCode('PDD-E')).toBe(true);
     expect(isStepCode('XYZ')).toBe(false);
-    expect(stepColor('XYZ', 3).slot).toBe(3);
-    expect(stepColor('XYZ', 99).slot).toBe(14);
+    expect(isStepCode('PDD-O')).toBe(false);
+    expect(stepColor('XYZ', 3).slot).toBe(0);
+    expect(stepColor('PDD-O', 6).slot).toBe(0);
+    expect(stepColor('PDD-O').letter).toBe('O');
+    expect(stepColor('PDD-O').fill).toBe('hsl(var(--step-0))');
     expect(stepColor('PDD-E', 1).slot).toBe(5); // the code wins over the order
     expect(stepTint(STEP_COLORS['PDD-B'], 0.2)).toBe('hsl(var(--step-2) / 0.2)');
     expect(stepHatchId(7)).toBe('gantt-hatch-step-7');
@@ -131,6 +134,32 @@ describe('step colour map (P40-T01)', () => {
       const fill = hslToRgb(resolve(vars, `--step-${String(slot)}`));
       const ink = hslToRgb(resolve(vars, `--step-ink-${String(slot)}`));
       expect(ratio(ink, fill)).toBeGreaterThanOrEqual(4.5);
+    });
+  });
+
+  describe.each([
+    ['light', light],
+    ['dark', dark],
+  ] as const)('P64 fallback slot 0 — %s theme', (_mode, vars) => {
+    const fill = () => hslToRgb(resolve(vars, '--step-0'));
+    it('is neutral (low saturation) and distinct from the 14 step colours', () => {
+      expect(resolve(vars, '--step-0')[1]).toBeLessThanOrEqual(25);
+      for (const slot of SLOTS) {
+        expect(distance(fill(), hslToRgb(resolve(vars, `--step-${String(slot)}`))), `slot ${String(slot)}`).toBeGreaterThan(0.05);
+      }
+    });
+    it('its label ink reaches AA 4.5:1 on the fill', () => {
+      expect(ratio(hslToRgb(resolve(vars, '--step-ink-0')), fill())).toBeGreaterThanOrEqual(4.5);
+    });
+    it('its elapsed tint (18 %) keeps the text colour at AA 4.5:1 over the surface', () => {
+      // The elapsed bar is the fill at alpha 0.18 over the surface, labelled in --color-text.
+      const surface = hslToRgb(resolve(vars, '--color-surface'));
+      const f = fill();
+      const tint: Rgb = [0, 1, 2].map((i) => 0.18 * (f[i] ?? 0) + 0.82 * (surface[i] ?? 0)) as Rgb;
+      expect(ratio(hslToRgb(resolve(vars, '--color-text')), tint)).toBeGreaterThanOrEqual(4.5);
+    });
+    it('stands out from the surface (3:1, non-text contrast)', () => {
+      expect(ratio(fill(), hslToRgb(resolve(vars, '--color-surface')))).toBeGreaterThanOrEqual(3);
     });
   });
 

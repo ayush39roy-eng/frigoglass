@@ -159,12 +159,25 @@ def own_effort_kinds(
 
     out: set[str] = set()
     for step_id, effort_weeks in rows:
-        if effort_weeks is None:
+        if effort_weeks is None or dc.is_added_step_id(step_id):
+            # ADR 0073 R64-8: an added step never carries a share.
             continue
         kind = _kind_value(kind_of.get(step_id, "elapsed"))
         if kind in EFFORT_KINDS:
             out.add(kind)
     return frozenset(out)
+
+
+def step_follows_own_effort(step_id: str | None, own_effort: bool) -> bool:
+    """`ownEffort(p, kind(s))` for one step: ADR 0073 R64-8, an added step
+    (O–Z, `domain_constants.is_added_step_id`) is outside the effort split,
+    so it never follows the project's figure: its length is its own copy
+    (`plan_weeks`), whether or not the project has a figure. Every other step
+    follows its kind (`own_effort` as given)."""
+
+    if own_effort and step_id is not None and dc.is_added_step_id(step_id):
+        return False
+    return own_effort
 
 
 def live_step_effective_weeks(
@@ -176,6 +189,7 @@ def live_step_effective_weeks(
     effort_weeks: int | None,
     excluded: bool = False,
     lab_hold_weeks: int | None = None,
+    step_id: str | None = None,
 ) -> int:
     """DOMAIN_RULES "Category templates" §B (ADR 0046 OR-2) as replaced by
     R35-1 (P35, ADR 0049) and amended by ADR 0071 (DOMAIN_RULES "Lab hold
@@ -208,6 +222,7 @@ def live_step_effective_weeks(
     if excluded:
         # R35-1 (ADR 0049 as ruled at P35-T03): first branch.
         return 0
+    own_effort = step_follows_own_effort(step_id, own_effort)
     k = _kind_value(kind)
     if certification_off_skips(
         kind=k,
@@ -233,6 +248,7 @@ def live_step_skipped(
     effort_weeks: int | None,
     excluded: bool = False,
     lab_hold_weeks: int | None = None,
+    step_id: str | None = None,
 ) -> bool:
     """THE service-side skip predicate (ADR 0041 R5 as revised by ADR 0046
     §B; contract P33 F4; R35-1; ADR 0071 R62-2): skipped ⟺
@@ -248,6 +264,7 @@ def live_step_skipped(
             effort_weeks=effort_weeks,
             excluded=excluded,
             lab_hold_weeks=lab_hold_weeks,
+            step_id=step_id,
         )
         == 0
     )
@@ -262,6 +279,7 @@ def display_duration_weeks(
     effort_weeks: int | None,
     excluded: bool = False,
     lab_hold_weeks: int | None = None,
+    step_id: str | None = None,
 ) -> int:
     """The duration a stage is shown with (Workspace / agent context): `eff`,
     except that a lab step skipped only because certification testing is off
@@ -286,6 +304,7 @@ def display_duration_weeks(
         own_effort=own_effort,
         effort_weeks=effort_weeks,
         lab_hold_weeks=lab_hold_weeks,
+        step_id=step_id,
     )
 
 
@@ -299,6 +318,7 @@ def run_input_lead_and_override(
     excluded: bool = False,
     kind: str | None = None,
     lab_hold_weeks: int | None = None,
+    step_id: str | None = None,
 ) -> tuple[int | None, int | None]:
     """Contract P33 F4 (ADR 0046 OR-3), exact since p33c:
     `(lead_weeks, duration_override_weeks)` of one live step in the solver
@@ -330,6 +350,8 @@ def run_input_lead_and_override(
 
     if excluded:
         return (None if table_weeks == 0 else 0), None
+    # ADR 0073 R64-8: an added step is outside the split: `lead = plan_weeks`.
+    own_effort = step_follows_own_effort(step_id, own_effort)
     if kind is not None and is_partial_room(kind=kind, lab_hold_weeks=lab_hold_weeks):
         # ADR 0071 R62-1 / contract P62 §2: a `partialRoom` step takes no
         # effort share, so `lead_weeks = plan_weeks`, whatever ownEffort says.

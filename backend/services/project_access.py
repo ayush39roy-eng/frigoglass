@@ -38,6 +38,7 @@ from models.schedule import ScheduleRunProjectStep
 from models.user import User
 from services.active_run import get_active_run
 from services.hub_scope import is_engineer_self_scoped, is_hub_in_scope
+from services.run_row_leaders import books_engineer_filter
 
 #: A project-scoped role, per `models.enums.ProjectAccessRole` — kept as a
 #: plain `Literal[str]` here (rather than importing the DB enum type) since
@@ -120,7 +121,8 @@ async def _has_own_assignment(db: AsyncSession, principal: Principal, project: P
             .where(
                 ScheduleRunProjectStep.project_id == project.id,
                 ScheduleRunProjectStep.schedule_run_id == active.id,
-                ScheduleRunProjectStep.assigned_engineer_id == engineer_id,
+                # ADR 0074 (R65-8): as assignee or segment leader.
+                books_engineer_filter(engineer_id),
             )
             .limit(1)
         )

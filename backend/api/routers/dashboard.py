@@ -1126,6 +1126,8 @@ async def analytics_projects(
                 region=p.hub.lab_region,
                 leader_name=_leader_name_if_self(p, current_user),
                 leader_engineer_id=p.leader_engineer_id,
+                # P65: `Project.has_leader_schedule`, loaded with the row.
+                has_leader_schedule=p.has_leader_schedule,
                 current_step_code=stage.step_id if stage is not None else None,
                 current_step_name=stage.step_name if stage is not None else None,
                 end_week=outcome.projected_end_week if outcome is not None else None,

@@ -482,7 +482,12 @@ async def _diff(
         return {
             uuid.UUID(o.project_id)
             for o in after_output.project_outcomes
-            if any(s.assigned_engineer_id == eid for s in o.steps)
+            if any(
+                s.assigned_engineer_id == eid
+                # ADR 0074 (R65-8): or a leader of one of its segments.
+                or any(seg[0] == eid for seg in (s.leader_segments or ()))
+                for s in o.steps
+            )
         }
 
     rows, hidden = await diff_outcomes(

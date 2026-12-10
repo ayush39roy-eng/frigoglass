@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from models.enums import HubName, LabRegion, WorkflowStepKind
 from schemas.category import CategoryCodeOut
@@ -28,8 +28,12 @@ class WorkflowStepSetting(BaseModel):
     code: str
     name: str
     kind: WorkflowStepKind
+    #: 1..26 (ADR 0073 R64-2).
     sequence_order: int
     predecessor_ids: list[str]
+    #: ADR 0073: true for a step a Super Admin added (letter O–Z); it cannot
+    #: be removed in this release (R64-12) and has no fixed colour (R64-11).
+    added: bool
 
 
 class WorkflowSetting(BaseModel):
@@ -125,7 +129,8 @@ class StepPrecedenceUpdate(BaseModel):
 
     step_id: str = Field(min_length=1, max_length=10)
     kind: WorkflowStepKind
-    predecessor_ids: list[str] = Field(max_length=14)
+    #: ADR 0073: a workflow has up to 26 steps.
+    predecessor_ids: list[str] = Field(max_length=26)
     #: P47 (ADR 0059): this step's `{"kind", "predecessor_ids"}` as the user
     #: read them. Optional; a step whose submitted values equal the stored
     #: ones is never checked.
@@ -133,11 +138,11 @@ class StepPrecedenceUpdate(BaseModel):
 
 
 class StepsUpdateRequest(BaseModel):
-    """All 14 steps of one workflow."""
+    """Every step of one workflow (14, or up to 26 with added steps, ADR 0073)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    #: Bounded loosely; the exact "all 14, each once" rule is the router's
+    #: Bounded loosely; the exact "every step, each once" rule is the router's
     #: `BAD_STEP_SET` check, so a wrong count gets that code.
     steps: list[StepPrecedenceUpdate] = Field(min_length=1, max_length=28)
     #: P58 (docs/API_CONTRACT_P58.md §1): a step that becomes `lab` while no
@@ -154,6 +159,57 @@ class StepsUpdateRequest(BaseModel):
         if self.add_to_chambers is not None and self.add_to_chambers_like is not None:
             raise ValueError("give add_to_chambers or add_to_chambers_like, not both")
         return self
+
+
+# --- Add a step (ADR 0073, DOMAIN_RULES "Added workflow steps" R64-1 … R64-8) ---
+
+#: R64-3: 1..200 characters after trimming.
+AddStepName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+#: A step id of the same workflow (checked by the router: 422 `BAD_PREDECESSOR`).
+_StepRef = Annotated[str, StringConstraints(min_length=1, max_length=10)]
+#: A category code of the workflow (checked by the router: 422 `UNKNOWN_CATEGORY`).
+_CategoryKey = Annotated[str, StringConstraints(min_length=1, max_length=40)]
+
+
+class AddStepRequest(BaseModel):
+    """`POST /workflow-settings/steps/{workflow_id}` (Super Admin, R64-1).
+
+    The rule checks that carry a contract code are the router's (422
+    `STEP_LIMIT`, `DUPLICATE_STEP_NAME`, `BAD_CODE`, `BAD_PREDECESSOR`,
+    `SELF_REFERENCE`, `CYCLE`, `UNKNOWN_CATEGORY`, `BAD_WEEKS`,
+    `LAB_HOLD_NOT_LAB`, `LAB_HOLD_RANGE`), so `code` and the week values are
+    only loosely bounded here."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: AddStepName
+    #: `^[A-Z][A-Z0-9_]{0,29}$`; derived from the name when omitted.
+    code: str | None = Field(default=None, max_length=64)
+    kind: Literal["design", "lab", "elapsed"]
+    #: R64-4: the step takes `sequence_order = after.sequence_order + 1`.
+    insert_after_step_id: _StepRef
+    #: R64-3: default `[insert_after_step_id]`.
+    predecessor_ids: list[_StepRef] | None = Field(default=None, max_length=26)
+    #: R64-3: default = every step whose predecessors include
+    #: `insert_after_step_id`. Each keeps its predecessors and gains the new
+    #: step (R64-5).
+    successor_ids: list[_StepRef] | None = Field(default=None, max_length=26)
+    #: Category code -> 0..104 weeks; a category left out is 0.
+    weeks_by_category: dict[_CategoryKey, int] = Field(default_factory=dict, max_length=64)
+    #: `kind = lab` only: category code -> room weeks 0..weeks, null = Full
+    #: (the default).
+    lab_hold_weeks_by_category: dict[_CategoryKey, int | None] = Field(
+        default_factory=dict, max_length=64
+    )
+
+
+class AddStepResponse(BaseModel):
+    """201: the new step's id, the number of existing projects that got their
+    0-week copy (R64-7), and the full Workflow Settings payload."""
+
+    step_id: str
+    projects_updated: int
+    settings: WorkflowSettings
 
 
 class HubCalendarUpdateRequest(BaseModel):

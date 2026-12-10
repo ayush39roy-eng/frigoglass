@@ -155,6 +155,11 @@ from services.hub_scope import (
 )
 from services.lab_hold import run_row_held_weeks, run_row_lab_weeks
 from services.plan_clock import PlanClock, get_plan_clock
+from services.run_row_leaders import (
+    books_engineer_filter,
+    row_weeks_by_engineer,
+    split_weekly,
+)
 from services.run_step_effort import weekly_effort_for_rows
 
 router = APIRouter(prefix="/capacity", tags=["capacity"])
@@ -229,7 +234,11 @@ async def hub_load_vs_capacity(
                 )
                 .join(Project, ScheduleRunProjectStep.project_id == Project.id)
                 .join(Hub, Project.hub_id == Hub.id)
-                .where(ScheduleRunProjectStep.schedule_run_id == active_run.id)
+                .where(
+                    ScheduleRunProjectStep.schedule_run_id == active_run.id,
+                    # ADR 0072 (I68): a passed row books nothing.
+                    ScheduleRunProjectStep.passed.is_(False),
+                )
             )
         ).all()
         for step_project, step_hub_id, step_region, step_id, duration, skipped, hold in steps:
@@ -810,7 +819,14 @@ async def utilization_matrix(
         await db.execute(
             select(ScheduleRunProjectStep).where(
                 ScheduleRunProjectStep.schedule_run_id == active_run.id,
-                ScheduleRunProjectStep.assigned_engineer_id.is_not(None),
+                # ADR 0074 (R65-8): a row whose start week has no leader may
+                # still book its segments' leaders.
+                or_(
+                    ScheduleRunProjectStep.assigned_engineer_id.is_not(None),
+                    ScheduleRunProjectStep.leader_segments.is_not(None),
+                ),
+                # ADR 0072 (I68): never on a passed row; explicit all the same.
+                ScheduleRunProjectStep.passed.is_(False),
             )
         )
     ).scalars().all()
@@ -819,14 +835,17 @@ async def utilization_matrix(
             select(ScheduleRunProjectStep).where(
                 ScheduleRunProjectStep.schedule_run_id == active_run.id,
                 ScheduleRunProjectStep.assigned_chamber_id.is_not(None),
+                # ADR 0072 (I68): never on a passed row; explicit all the same.
+                ScheduleRunProjectStep.passed.is_(False),
             )
         )
     ).scalars().all()
 
     busy_weeks_by_engineer: dict[uuid.UUID | None, set[int]] = defaultdict(set)
     for step in eng_steps:
-        for week in range(step.start_week, step.end_week + 1):
-            busy_weeks_by_engineer[step.assigned_engineer_id].add(week)
+        # ADR 0074 (R65-8): each segment's weeks for its own leader.
+        for eid, weeks in row_weeks_by_engineer(step).items():
+            busy_weeks_by_engineer[eid].update(weeks)
 
     week_counts_by_chamber: dict[uuid.UUID | None, dict[int, int]] = defaultdict(
         lambda: defaultdict(int)
@@ -913,15 +932,17 @@ async def engineer_utilization(
     engineers = (await db.execute(eng_stmt)).scalars().all()
 
     booked: dict[uuid.UUID, dict[int, float]] = defaultdict(lambda: defaultdict(float))
-    totals: dict[uuid.UUID, int] = defaultdict(int)
+    totals: dict[uuid.UUID, float] = defaultdict(float)
     if active_run is not None and engineers:
         kinds = await step_kinds_for_run(db, active_run)
         steps = (
             await db.execute(
                 select(ScheduleRunProjectStep).where(
                     ScheduleRunProjectStep.schedule_run_id == active_run.id,
-                    ScheduleRunProjectStep.assigned_engineer_id.in_([e.id for e in engineers]),
+                    # ADR 0074 (R65-8): or a leader of one of its segments.
+                    books_engineer_filter([e.id for e in engineers]),
                     ScheduleRunProjectStep.skipped.is_(False),
+                    ScheduleRunProjectStep.passed.is_(False),
                 )
             )
         ).scalars().all()
@@ -930,12 +951,21 @@ async def engineer_utilization(
         ]
         effort = await weekly_effort_for_rows(db, active_run, design_steps)
         for step in design_steps:
-            if step.assigned_engineer_id is None:
+            row_effort = effort.get(step.id, {})
+            if not step.leader_segments:
+                if step.assigned_engineer_id is None:
+                    continue
+                totals[step.assigned_engineer_id] += step.duration_weeks
+                cells = booked[step.assigned_engineer_id]
+                for week, value in row_effort.items():
+                    cells[week] += value
                 continue
-            totals[step.assigned_engineer_id] += step.duration_weeks
-            cells = booked[step.assigned_engineer_id]
-            for week, value in effort.get(step.id, {}).items():
-                cells[week] += value
+            # ADR 0074 (R65-8): each week's effort to that week's leader, and
+            # the leader's share of the row's effort to their total.
+            for eid, parts in split_weekly(step, row_effort.items()).items():
+                for week, value in parts:
+                    booked[eid][week] += value
+                totals[eid] += sum(v for _, v in parts)
 
     calendar_by_hub = {
         c.hub_id: c for c in (await db.execute(select(HubWorkCalendar))).scalars().all()

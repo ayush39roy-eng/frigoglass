@@ -791,7 +791,7 @@ def to_engine_request(
         if r.stage_step_id is not None and not r.stage_step_id.startswith(wf + "-"):
             raise invalid_import(f"{where}: stage {r.stage_step_id} is not a step of {wf}")
         if set(r.step_weeks) != wf_steps.get(wf, set()):
-            raise invalid_import(f"{where}: step_weeks must give the 14 steps of {wf}")
+            raise invalid_import(f"{where}: step_weeks must give every step of {wf}")
         if r.matched_project_id is not None:
             hub = ctx.project_hub.get(r.matched_project_id)
             if hub is None or not scope.hub_ok(hub):

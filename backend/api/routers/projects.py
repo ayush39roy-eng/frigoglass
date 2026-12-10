@@ -182,6 +182,7 @@ from services.project_hard_gates import (
     missing_hard_gate_field_names,
     missing_hard_gate_fields,
 )
+from services.project_leaders import ensure_no_leader_schedule
 from services.project_steps import WorkflowChangeWithProgress, sync_project_steps
 from services.rate_limit import TokenBucketLimiter
 from services.register_steps import (
@@ -1045,6 +1046,10 @@ async def stage_project_update(
 
     # P38 (I42, R38-4): before anything is written.
     await check_leader_write(db, project, updates)
+    # P65 (ADR 0074 R65-1): a project with a leader schedule changes its
+    # leader through `PUT /projects/{id}/leaders` only (422
+    # `LEADER_SCHEDULE_SET`). After the leader's `FOR SHARE` (R38-5).
+    await ensure_no_leader_schedule(db, project, updates)
 
     target_category = updates["category"] if "category" in updates else project.category
     mismatch = _category_mismatch(target_hub, target_category, await load_catalog(db))

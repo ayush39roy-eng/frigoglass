@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any
 
+from scheduling.leaders import LeaderTimeline, validate_leader_schedule
 from scheduling.types import (
     PROGRESS_STATUSES,
     STEP_KINDS,
@@ -364,8 +365,23 @@ def fte_span(effort_weeks: int, fte: float) -> int:
 
 def leader_fte_of(project: ProjectInput, fte_by_engineer: Mapping[str, float]) -> float | None:
     """The FTE of the project's leader, or `None` when the leader is unset or
-    does not resolve (the scheduler reports that as `no_leader`)."""
+    does not resolve (the scheduler reports that as `no_leader`).
 
+    ADR 0074 (R65-5 / R65-6): a project with a leader schedule is stretched
+    week by week by the walk (`scheduling.leaders`), never by its plan, so
+    this is `None` — unless every resolving leader of the schedule has an
+    FTE <= 0, when that FTE is returned so `analyse_project` reports the ADR
+    0032 `data_error` if design work is left."""
+
+    if project.leader_schedule:
+        ftes = [
+            fte_by_engineer[r.engineer_id]
+            for r in project.leader_schedule
+            if r.engineer_id in fte_by_engineer
+        ]
+        if not ftes or any(is_valid_fte(f) for f in ftes):
+            return None
+        return ftes[0]
     if project.leader_engineer_id is None:
         return None
     return fte_by_engineer.get(project.leader_engineer_id)
@@ -603,10 +619,26 @@ class StepPlan:
     # `booked_hold_weeks(lab_hold_weeks, n)` weeks. A frozen project honours
     # it (it is room, not timing).
     lab_hold_weeks: int | None = None
+    # ADR 0072 (R63-1 / R63-2): a passed step is a non-skipped Not Started step
+    # of a non-frozen project that a later started step has moved beyond
+    # (`scheduling.passed`). It books nothing (`remaining`, `span` and
+    # `remaining_span` are 0; `duration` keeps `eff` for the I12 weight, where
+    # it counts as complete), is complete for precedence, and its row sits at
+    # `passed_marker_week` (start = end), the smallest `actual_start_week` of
+    # the started steps that pass it. False / None on every other step.
+    passed: bool = False
+    passed_marker_week: int | None = None
 
     @property
     def anchored(self) -> bool:
         return not self.skipped and self.status in ANCHORED_STATUSES
+
+    @property
+    def row_duration_weeks(self) -> int:
+        """`StepSchedule.duration_weeks` of the step's run row: 0 when skipped
+        or passed (R63-2), else the effective duration."""
+
+        return 0 if self.skipped or self.passed else self.duration
 
 
 @dataclass(frozen=True)
@@ -637,6 +669,13 @@ class ProjectPlan:
 
     def step_plans_in_walk_order(self) -> tuple[StepPlan, ...]:
         return tuple(self.steps[sid] for sid in self.workflow.walk_order)
+
+    @property
+    def has_passed(self) -> bool:
+        """True when any step is passed (ADR 0072): its release set passes
+        its upstream on (`release_sources`, R63-2 as amended at P63-R01)."""
+
+        return any(sp.passed for sp in self.steps.values())
 
     @property
     def has_overlap(self) -> bool:
@@ -684,7 +723,7 @@ class ProjectPlan:
                 upstream.add(FRONTIER_SOURCE)
             if sp.skipped:
                 out[sid] = tuple(sorted(upstream))
-            elif sp.overlap_weeks == 0 and sid not in pinned:
+            elif sp.overlap_weeks == 0 and sid not in pinned and not sp.passed:
                 out[sid] = (sid,)
             else:
                 # ADR 0043 overlap, or an ADR 0054 pin (R40-7): `G(q) =
@@ -712,11 +751,14 @@ def passed_release(sp: StepPlan, end: int, release: int) -> int:
     """`G(q)`, the week by which everything `q`'s successors wait for is done:
     `release(q)` for a skipped step (where it is emitted), `end(q)` with no
     overlap, `max(end(q), release(q))` for a step that overlapped its
-    predecessors (it passes their end on)."""
+    predecessors (it passes their end on). ADR 0072 (R63-2 as amended at
+    P63-R01): a passed step passes its upstream release on too, `max(marker,
+    release(q))`, so a successor never starts before still-running upstream
+    work ends."""
 
     if sp.skipped:
         return release
-    if sp.overlap_weeks == 0:
+    if sp.overlap_weeks == 0 and not sp.passed:
         return end
     return max(end, release)
 
@@ -783,6 +825,8 @@ def validate_schedulable_project(
             f"project {project.project_id!r}: workflow_id {project.workflow_id!r} is not one of "
             f"{sorted(workflows)}"
         )
+    # ADR 0074 (R65-2): the leader schedule's shape.
+    validate_leader_schedule(project)
     if project.frozen and project.actual_start_week is None:
         raise ValueError(
             f"project {project.project_id!r}: frozen=True but actual_start_week is None "
@@ -1028,7 +1072,9 @@ def _applicable_pins(
         if not (_is_week_int(start) and _is_week_int(end) and 1 <= start <= end):
             continue
         sp = plans.get(sid)
-        if sp is None or sp.skipped:
+        if sp is None or sp.skipped or sp.passed:
+            # A pin on a skipped step is inert (I33); a passed step is complete
+            # and books nothing (ADR 0072, R63-2), so its pin is not placed.
             continue
         if not project.frozen and sp.status != STATUS_NOT_STARTED:
             continue
@@ -1124,7 +1170,7 @@ def manual_overlap_by_row(
             out[sid] = release is not None and is_manual_overlap(sp, row.start_week, release)
             if release is not None:
                 g[sid] = pinned_release(row.end_week, release)
-        elif row.skipped or sp.skipped or sp.overlap_weeks == 0:
+        elif row.skipped or sp.skipped or (sp.overlap_weeks == 0 and not sp.passed):
             g[sid] = row.end_week
         elif release is not None:
             g[sid] = max(row.end_week, release)
@@ -1180,6 +1226,10 @@ def canonical_schedule_input_asdict(schedule_input: ScheduleInput) -> dict[str, 
         # P53 (R53-2b): no recorded actual end serialises as before the field.
         if "actual_end_week" in project and project["actual_end_week"] is None:
             del project["actual_end_week"]
+        # P65 (ADR 0074): a project without a leader schedule serialises as
+        # before the field existed.
+        if "leader_schedule" in project and not project["leader_schedule"]:
+            del project["leader_schedule"]
         # P40 (ADR 0054, R40-12, I48(a)): a project without pins serialises
         # exactly as before the field existed; set pins are sorted by step id.
         if "step_pins" in project:
@@ -1208,6 +1258,10 @@ def canonical_schedule_input_asdict(schedule_input: ScheduleInput) -> dict[str, 
     for lt in data.get("lead_times", ()):
         if "lab_hold_weeks" in lt and lt["lab_hold_weeks"] is None:
             del lt["lab_hold_weeks"]
+    # P65 (ADR 0074): an engineer with no inactive weeks serialises as before.
+    for eng in data.get("engineers", ()):
+        if "inactive_weeks" in eng and not eng["inactive_weeks"]:
+            del eng["inactive_weeks"]
     if is_default_categories(schedule_input.categories):
         del data["categories"]
     return data
@@ -1247,6 +1301,14 @@ def canonical_schedule_output_asdict(schedule_output: ScheduleOutput) -> dict[st
             # P62 (ADR 0071): a row without a hold serialises as before P62.
             if "lab_hold_weeks" in step and step["lab_hold_weeks"] is None:
                 del step["lab_hold_weeks"]
+            # P63 (ADR 0072, R63-8): a row that is not passed serialises as before.
+            if step.get("passed") is False:
+                del step["passed"]
+            # P65 (ADR 0074, R65-8 / R65-9): rows without segments / gap weeks.
+            if "leader_segments" in step and step["leader_segments"] is None:
+                del step["leader_segments"]
+            if step.get("no_leader") is False:
+                del step["no_leader"]
     return data
 
 
@@ -1499,10 +1561,12 @@ def analyse_project(
             and (plans[sid].status == STATUS_NOT_STARTED or plans[sid].remaining > 0)
         ]
         if unplaceable:
-            errors.append(
-                f"leader {project.leader_engineer_id!r} has FTE {leader_fte!r} (must be > 0): "
-                f"design step(s) {', '.join(unplaceable)} cannot be scheduled"
+            who = (
+                "every leader of the leader schedule has FTE <= 0"
+                if project.leader_schedule
+                else f"leader {project.leader_engineer_id!r} has FTE {leader_fte!r} (must be > 0)"
             )
+            errors.append(f"{who}: design step(s) {', '.join(unplaceable)} cannot be scheduled")
 
     data_error = "; ".join(errors) if errors else None
     if data_error is not None:
@@ -1530,6 +1594,11 @@ def analyse_project(
                     lab_hold_weeks=hold_of(step),
                 )
 
+    if data_error is None:
+        # ADR 0072 (R63-1 / R63-2): mark the passed steps. Nothing changes for
+        # a project without one (the common case), so its plan is unchanged.
+        _mark_passed_steps(project, workflow, plans, timing_by_step)
+
     tracked = any(not sp.skipped and sp.status != STATUS_NOT_STARTED for sp in plans.values())
     blocked = any(not sp.skipped and sp.status == STATUS_BLOCKED for sp in plans.values())
 
@@ -1539,8 +1608,9 @@ def analyse_project(
         if not sp.skipped and sp.status == STATUS_BLOCKED and sp.remaining > 0:
             held.add(sid)
             held.update(transitive_successors(workflow, sid))
-    # Skipped steps are rendered as skipped regardless of the hold.
-    held = {sid for sid in held if not plans[sid].skipped}
+    # Skipped steps are rendered as skipped regardless of the hold; a passed
+    # step is rendered as passed (R63-2: it books nothing either way).
+    held = {sid for sid in held if not plans[sid].skipped and not plans[sid].passed}
 
     return ProjectPlan(
         project=project,
@@ -1552,6 +1622,61 @@ def analyse_project(
         held_step_ids=frozenset(held),
         pins=_applicable_pins(project, workflow, plans) if project.step_pins else {},
     )
+
+
+def signed_gap_weeks(row: StepTimingInput | None) -> int:
+    """The project's signed gap before a step (R33-4 / §D): `-overlap_weeks`
+    with an overlap, else `wait_weeks` (the validator allows at most one of
+    them; an overlap wins, as in `analyse_project`). 0 with no row."""
+
+    if row is None:
+        return 0
+    if row.overlap_weeks > 0:
+        return -row.overlap_weeks
+    return max(0, row.wait_weeks)
+
+
+def _mark_passed_steps(
+    project: ProjectInput,
+    workflow: Workflow,
+    plans: dict[str, StepPlan],
+    timing_by_step: Mapping[str, StepTimingInput],
+) -> None:
+    """ADR 0072 (R63-1 / R63-2), in place on `plans`: every passed step gets
+    `passed = True`, its marker week, and books nothing (remaining / span 0,
+    no floor, no wait). Its overlap is kept, so with an overlap it still
+    passes its upstream release on (`passed_release`), like any step."""
+
+    # Local import: `scheduling.passed` builds on `template_timeline`, which
+    # imports this module.
+    from scheduling.passed import PassedStepRow, passing_step_ids
+
+    rows = [
+        PassedStepRow(
+            step_id=s.step_id,
+            sequence_order=s.sequence_order,
+            skipped=plans[s.step_id].skipped,
+            status=plans[s.step_id].status,
+            eff_weeks=plans[s.step_id].duration,
+            gap_weeks=signed_gap_weeks(timing_by_step.get(s.step_id)),
+            predecessor_ids=s.predecessor_ids,
+            kind=s.kind,
+        )
+        for s in workflow.steps
+    ]
+    passing = passing_step_ids(rows, frozen=project.frozen, project_status=project.status)
+    for sid, passers in passing.items():
+        marker = min(w for w in (plans[q].actual_start_week for q in passers) if w is not None)
+        plans[sid] = dataclasses.replace(
+            plans[sid],
+            passed=True,
+            passed_marker_week=marker,
+            remaining=0,
+            span=0,
+            remaining_span=0,
+            start_not_before_week=None,
+            wait_weeks=0,
+        )
 
 
 # --- Pure by-products --------------------------------------------------------------
@@ -1571,7 +1696,9 @@ def first_step_frontier(project: ProjectInput, current_week: int) -> int:
     return frontier
 
 
-def unconstrained_end_week(plan: ProjectPlan, current_week: int) -> int | None:
+def unconstrained_end_week(
+    plan: ProjectPlan, current_week: int, timeline: LeaderTimeline | None = None
+) -> int | None:
     """DOMAIN_RULES.md "Expected vs projected completion": the earliest finish
     assuming unlimited engineers and chambers — walk the DAG with the
     effective durations only (ADR 0019: `duration_override_weeks ?? lead
@@ -1606,6 +1733,13 @@ def unconstrained_end_week(plan: ProjectPlan, current_week: int) -> int | None:
     project itself, so I16 (unconstrained <= constrained) still holds. With
     design steps totally ordered by precedence and no overlap (the seeded
     strict chain) it never moves anything.
+
+    ADR 0074 (R65-5): with the project's leader `timeline` (a leader
+    schedule, non-frozen), a Not Started design step is placed by
+    `LeaderTimeline.first_fit` (the per-week leaders and their FTE, blocked
+    only by this project's own design windows) and an In Progress tail ends
+    at `LeaderTimeline.fixed_end`; when no leader covers the step the plain
+    effort span is used. `None` (every caller without a schedule): unchanged.
     """
 
     frontier = first_step_frontier(plan.project, current_week)
@@ -1615,6 +1749,8 @@ def unconstrained_end_week(plan: ProjectPlan, current_week: int) -> int | None:
     # R33-6: design windows of this project already placed, in walk order.
     design_windows: list[tuple[int, int]] = []
     one_leader = not plan.project.frozen
+    # ADR 0074: per-week leaders for a non-frozen project with a schedule.
+    scheduled = timeline is not None and not plan.project.frozen
     # ADR 0054 (R40-8): pins are plan inputs, placed on their effective
     # windows (a Blocked hold is assumed to clear, as above, so every
     # applicable pin counts). They are fixed before any search in the
@@ -1631,6 +1767,12 @@ def unconstrained_end_week(plan: ProjectPlan, current_week: int) -> int | None:
         if sp.skipped:
             starts[sid] = ends[sid] = release
             g[sid] = release
+            continue
+        if sp.passed:
+            # ADR 0072 (R63-2): complete for precedence, ending at its marker.
+            assert sp.passed_marker_week is not None
+            starts[sid] = ends[sid] = sp.passed_marker_week
+            g[sid] = passed_release(sp, sp.passed_marker_week, release)
             continue
         if sid in pins:
             starts[sid] = pins[sid].start_week
@@ -1650,6 +1792,11 @@ def unconstrained_end_week(plan: ProjectPlan, current_week: int) -> int | None:
             else:
                 tail_start = max(current_week, gate, sp.actual_start_week)
                 ends[sid] = tail_start + sp.remaining_span - 1
+                if scheduled and sp.step.kind == "design":
+                    assert timeline is not None
+                    fixed = timeline.fixed_end(tail_start, sp.remaining)
+                    if fixed is not None:
+                        ends[sid] = fixed
                 if one_leader and sp.step.kind == "design":
                     design_windows.append((tail_start, ends[sid]))
         else:
@@ -1659,11 +1806,27 @@ def unconstrained_end_week(plan: ProjectPlan, current_week: int) -> int | None:
                 # resource limit, so unlimited resources do not lift it (keeps
                 # unconstrained <= constrained, I16).
                 start = max(start, sp.start_not_before_week)
-            if one_leader and sp.step.kind == "design":
+            end = start + sp.span - 1
+            fit: tuple[int, int] | str | None = None
+            if scheduled and sp.step.kind == "design":
+                assert timeline is not None
+                windows = tuple(design_windows)
+
+                def own_window(
+                    _eid: str, w: int, windows: tuple[tuple[int, int], ...] = windows
+                ) -> bool:
+                    return any(lo <= w <= hi for lo, hi in windows)
+
+                fit = timeline.first_fit(start, sp.duration, own_window)
+            if isinstance(fit, tuple):
+                start, end = fit
+                design_windows.append((start, end))
+            elif one_leader and sp.step.kind == "design":
                 start = first_free_week(start, sp.span, design_windows)
-                design_windows.append((start, start + sp.span - 1))
+                end = start + sp.span - 1
+                design_windows.append((start, end))
             starts[sid] = start
-            ends[sid] = start + sp.span - 1
+            ends[sid] = end
         if (
             one_leader
             and sp.step.kind == "design"
@@ -1672,7 +1835,8 @@ def unconstrained_end_week(plan: ProjectPlan, current_week: int) -> int | None:
         ):
             design_windows.append((max(starts[sid], current_week), ends[sid]))
         g[sid] = passed_release(sp, ends[sid], release)
-    non_skipped = [ends[sid] for sid, sp in plan.steps.items() if not sp.skipped]
+    # ADR 0072 (I68): a passed row's marker never counts toward the finish.
+    non_skipped = [ends[sid] for sid, sp in plan.steps.items() if not sp.skipped and not sp.passed]
     return max(non_skipped) if non_skipped else None
 
 
@@ -1706,7 +1870,7 @@ def project_progress_pct(steps: Iterable[tuple[int, int]]) -> int | None:
     testing off; an override never un-skips a step). Returns
     `round(Σ(percent × duration) / Σ duration)` (Python `round`, i.e.
     half-to-even), or `None` when Σ duration == 0. Duration-weighted, never a
-    14-way mean. Applies to every project, frozen ones included.
+    per-step mean. Applies to every project, frozen ones included.
     """
 
     pairs = list(steps)
@@ -1726,6 +1890,8 @@ def compute_progress_pct(plan: ProjectPlan) -> int | None:
     stored: dict[str, int] = {}
     for pr in plan.project.step_progress:
         stored.setdefault(pr.step_id, pr.percent_complete)
+    # ADR 0072 (R63-3): a passed step counts as complete (100 at its weight).
     return project_progress_pct(
-        (stored.get(sid, 0), sp.duration) for sid, sp in sorted(plan.steps.items())
+        (100 if sp.passed else stored.get(sid, 0), sp.duration)
+        for sid, sp in sorted(plan.steps.items())
     )

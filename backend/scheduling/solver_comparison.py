@@ -160,6 +160,7 @@ _STEP_FIELDS: tuple[str, ...] = (
     "skipped",
     "pinned",  # P40: pinned rows are shared fixed placements (I47(c))
     "manual_overlap",
+    "passed",  # P63 (ADR 0072): a function of the input (I68), shared by both solvers
 )
 
 

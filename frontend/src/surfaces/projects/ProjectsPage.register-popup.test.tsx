@@ -104,6 +104,7 @@ const ROW: ProjectFilterRow = {
 } as ProjectFilterRow;
 
 const PROJECT: ProjectRead = {
+  has_leader_schedule: false,
   priority_applicable: true,
   id: P1,
   name: 'Cooler A',

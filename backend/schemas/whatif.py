@@ -54,7 +54,8 @@ BookingStatusLiteral = Literal["available", "near_full", "full"]
 
 #: Per-list size limits: a scenario is a handful of lines, never a bulk import.
 _MAX_LINES = 30
-_StageId = Annotated[str, Field(pattern=r"^(PDD|OEM)-[A-N]$")]
+#: ADR 0073 (R64-2): every step-id pattern accepts `[A-Z]` (O–Z are added steps).
+_StageId = Annotated[str, Field(pattern=r"^(PDD|OEM)-[A-Z]$")]
 _Id = Annotated[str, Field(min_length=1, max_length=64)]
 _Weeks = Annotated[float, Field(ge=0, le=52, allow_inf_nan=False)]
 
@@ -98,7 +99,7 @@ class AddChamberIn(_Strict):
     maintenance_weeks: _Weeks | None = None
     breakdown_weeks: _Weeks | None = None
     calibration_weeks: _Weeks | None = None
-    allowed_stages: list[_StageId] | None = Field(default=None, max_length=14)
+    allowed_stages: list[_StageId] | None = Field(default=None, max_length=26)
 
 
 class ChamberDowntimeIn(_Strict):

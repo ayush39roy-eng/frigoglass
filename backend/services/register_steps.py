@@ -28,9 +28,13 @@ Three things live here, all over one project's 14 live
   merge_stage_update`, the check-in's server-filled weeks): every
   not-skipped step before C in workflow order (`sequence_order`) becomes
   Done, C becomes In Progress (an In Progress or on-hold (`Blocked`) C is
-  kept as it is), every not-skipped step after C becomes Not Started.
-  Skipped steps (excluded, 0-length, lab without certification testing,
-  split to 0) are never written (R35-4 / I34). C itself must not be skipped
+  kept as it is), every started step after C becomes Not Started —
+  **including skipped ones** (ADR 0072 R63-6: otherwise a later re-include
+  brings back progress ahead of C, the 26-S0596-14 TF-2 case). Skipped
+  steps (excluded, 0-length, lab without certification testing, split to 0)
+  are otherwise never written: never Done or In Progress (R35-4 / I34, with
+  R63-6 as I34's one exception). The reset of a skipped step is listed in
+  the same audit row. C itself must not be skipped
   (422 `STEP_NOT_APPLICABLE`); a frozen project is 409 `PROJECT_FROZEN`. One
   `project.current_step_set` audit row with the before / after current step
   and the before / after progress of every changed stage. Applied after the
@@ -63,6 +67,7 @@ from models.project import Project
 from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate
 from scheduling import certification_off_skips, is_partial_room
 from scheduling.effort_split import EffortSplitRejected
+from services.passed_steps import live_passed_step_ids
 from services.project_effort import (
     TRIGGER_STAGE_STATUS,
     TRIGGER_STEP_EXCLUSION,
@@ -227,14 +232,32 @@ def _skipped_map(project: Project, ctx: StepContext) -> dict[str, bool]:
     }
 
 
+def live_passed_ids(project: Project, ctx: StepContext) -> frozenset[str]:
+    """ADR 0072 R63-1 on the live rows (`services.passed_steps`)."""
+
+    return live_passed_step_ids(
+        project,
+        ctx.ordered_rows(),
+        kinds=ctx.kinds,
+        predecessors={t.id: tuple(t.predecessor_ids or ()) for t in ctx.templates},
+    )
+
+
 def live_current_step_id(project: Project, ctx: StepContext) -> str | None:
-    """The first live row, in workflow order, that is neither skipped nor
-    Done (the card rule of `services.project_cards`, on the live rows)."""
+    """The first live row, in workflow order, that is neither skipped, nor
+    passed (ADR 0072 R63-3), nor Done (the card rule of
+    `services.project_cards`, on the live rows)."""
 
     skipped = _skipped_map(project, ctx)
+    passed = live_passed_ids(project, ctx)
     for t in ctx.templates:
         row = ctx.rows.get(t.id)
-        if row is not None and not skipped[t.id] and row.status != WorkflowStepStatus.DONE:
+        if (
+            row is not None
+            and not skipped[t.id]
+            and t.id not in passed
+            and row.status != WorkflowStepStatus.DONE
+        ):
             return t.id
     return None
 
@@ -475,13 +498,17 @@ async def apply_current_step(
     planned: list[tuple[ProjectWorkflowStep, dict[str, Any]]] = []
     problems: list[str] = []
     for row in ctx.ordered_rows():
-        if skipped[row.step_template_id]:
-            continue  # R35-4 / I34: a skipped step's progress is never written
         position = (
             "before" if row.sequence_order < target_seq
             else "at" if row.sequence_order == target_seq
             else "after"
         )
+        if skipped[row.step_template_id] and position != "after":
+            # R35-4 / I34: a skipped step is never written Done or In Progress.
+            # ADR 0072 R63-6: one exception — a started skipped step AFTER C is
+            # reset to Not Started below, so a later re-include cannot bring
+            # back progress that is ahead of the current step.
+            continue
         explicit = _target_explicit(row, position, week)
         if explicit is None:
             continue

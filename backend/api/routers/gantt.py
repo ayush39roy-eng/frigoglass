@@ -133,6 +133,7 @@ from services.hub_scope import (
 )
 from services.lab_hold import run_row_held_weeks, run_row_lab_weeks
 from services.outcome_buckets import outcome_bucket
+from services.passed_steps import run_row_books_nothing
 from services.plan_clock import PlanClock, get_plan_clock
 from services.priority_applicability import (
     effective_priority,
@@ -152,7 +153,9 @@ from services.project_filters import (
     leader_name_if_self,
     search_predicate,
 )
+from services.project_leaders import served_leader_segments
 from services.rate_limit import TokenBucketLimiter
+from services.run_row_leaders import books_engineer_filter
 from services.schedule_readiness import served_outcome_label
 from services.schedule_stale import mark_projects_stale
 from services.step_pins import (
@@ -166,6 +169,7 @@ from services.step_pins import (
 )
 from services.template_copy import share_lock_categories
 from services.tracking import tracking_status_for
+from services.workflow_durations import step_follows_own_effort
 from services.workspace import row_effective_weeks, row_is_skipped, row_own_effort_kinds
 
 router = APIRouter(prefix="/gantt", tags=["gantt"])
@@ -231,7 +235,7 @@ def _kind_weeks(
         return None, None, None
     design = lab = total = 0
     for step in steps:
-        if step.skipped:
+        if run_row_books_nothing(step):  # skipped (I33) or passed (I68)
             continue
         total += step.duration_weeks
         kind = kinds.get(step.step_template_id, WorkflowStepKind.DESIGN)
@@ -255,6 +259,8 @@ async def last_finish_week(db: AsyncSession, run: ScheduleRun) -> int:
             select(func.max(ScheduleRunProjectStep.end_week)).where(
                 ScheduleRunProjectStep.schedule_run_id == run.id,
                 ScheduleRunProjectStep.skipped.is_(False),
+                # ADR 0072 (I68): a passed row books nothing.
+                ScheduleRunProjectStep.passed.is_(False),
             )
         )
     ).scalar_one_or_none()
@@ -280,7 +286,7 @@ def _weekly_active_counts(
     for project in projects:
         counts = oem if project.workflow_id == dc.WORKFLOW_ID_FOR_OEM_HUB else pdd
         for step in steps_by_project.get(project.id, []):
-            if step.skipped:
+            if run_row_books_nothing(step):  # skipped (I33) or passed (I68)
                 continue
             code = step.step_template_id
             for week in range(max(first, step.start_week), min(last, step.end_week) + 1):
@@ -306,7 +312,7 @@ def _current_step_counts(
     counts: dict[str, set[uuid.UUID]] = defaultdict(set)
     for project in projects:
         for step in steps_by_project.get(project.id, []):
-            if step.skipped or not (step.start_week <= week <= step.end_week):
+            if run_row_books_nothing(step) or not (step.start_week <= week <= step.end_week):
                 continue
             counts[step.step_template_id].add(project.id)
     return {code: len(ids) for code, ids in sorted(counts.items())}
@@ -402,7 +408,8 @@ async def get_gantt(
             own = Project.id.in_(
                 select(ScheduleRunProjectStep.project_id).where(
                     ScheduleRunProjectStep.schedule_run_id == active_run.id,
-                    ScheduleRunProjectStep.assigned_engineer_id == own_engineer_id,
+                    # ADR 0074 (R65-8): as assignee or segment leader.
+                    books_engineer_filter(own_engineer_id),
                 )
             )
     scope = project_row_scope(current_user, Project.hub_id, own)
@@ -493,7 +500,9 @@ async def get_gantt(
     if sort == "start":
 
         def _start_key(p: Project) -> tuple[bool, int, str, str]:
-            starts = [s.start_week for s in planned_steps.get(p.id, []) if not s.skipped]
+            starts = [
+                s.start_week for s in planned_steps.get(p.id, []) if not run_row_books_nothing(s)
+            ]
             return (not starts, min(starts) if starts else 0, p.name, str(p.id))
 
         filtered.sort(key=_start_key)
@@ -630,7 +639,8 @@ async def get_gantt(
             room_end: int | None = None
             if run_kind != WorkflowStepKind.LAB:
                 held = None
-            elif step.skipped:
+            elif run_row_books_nothing(step):
+                # Skipped, or passed (ADR 0072 R63-2: no chamber, no hold).
                 held = 0
             else:
                 room = run_row_held_weeks(step.start_week, step.end_week, step.lab_hold_weeks)
@@ -671,8 +681,10 @@ async def get_gantt(
                     # P33-T12 (contract Part G): the template copy, read-only.
                     plan_weeks=actual.plan_weeks if actual else step.duration_weeks,
                     gap_weeks=actual.plan_gap_weeks if actual else 0,
-                    own_effort=(
-                        _kind_of(templates, step.step_template_id).value in project_own_kinds
+                    # ADR 0073 R64-8: an added step never follows the figure.
+                    own_effort=step_follows_own_effort(
+                        step.step_template_id,
+                        _kind_of(templates, step.step_template_id).value in project_own_kinds,
                     ),
                     lab_hold_weeks=held,
                     plan_lab_hold_weeks=actual.plan_lab_hold_weeks if actual else None,
@@ -686,6 +698,13 @@ async def get_gantt(
                         live_status=actual.status if actual else None,
                     ),
                     **_pin_fields(step.step_template_id, step, actual),
+                    # ADR 0072 (R63-3, contract P63): the run row's flag.
+                    passed=bool(step.passed),
+                    # ADR 0074 (R65-8): the leader per segment, if any.
+                    leader_segments=served_leader_segments(
+                        step.leader_segments, engineer_names
+                    ),
+                    no_leader=bool(step.no_leader),
                 )
             )
         if include_unplaced:
@@ -728,13 +747,17 @@ async def get_gantt(
                         effort_weeks=live.effort_weeks,
                         plan_weeks=live.plan_weeks,
                         gap_weeks=live.plan_gap_weeks,
-                        own_effort=kind.value in project_own_kinds,
+                        own_effort=step_follows_own_effort(
+                            live.step_template_id, kind.value in project_own_kinds
+                        ),
                         plan_lab_hold_weeks=live.plan_lab_hold_weeks,
                         predecessor_ids=(
                             sorted(template.predecessor_ids or []) if template else []
                         ),
                         span_fte=None,
                         **pin,
+                        leader_segments=None,
+                        no_leader=False,
                     )
                 )
             step_rows.sort(key=lambda r: r.sequence_order)

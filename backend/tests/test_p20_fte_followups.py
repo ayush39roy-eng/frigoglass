@@ -362,6 +362,10 @@ GANTT_STEP_ROW_FIELDS = {
     "current_length_weeks", "pin_editable", "pin_block_reason",
     # P62 (ADR 0071, docs/API_CONTRACT_P62.md §5): room weeks.
     "lab_hold_weeks", "plan_lab_hold_weeks", "room_start_week", "room_end_week",
+    # P63 (ADR 0072, docs/API_CONTRACT_P63.md): passed steps.
+    "passed",
+    # P65 (ADR 0074 R65-8): the leader per span segment.
+    "leader_segments", "no_leader",
 }
 
 

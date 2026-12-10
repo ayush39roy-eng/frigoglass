@@ -85,6 +85,9 @@ const FIELD_LABELS: Record<string, string> = {
   lead_times: 'Lead times',
   // What-if
   label: 'Name',
+  // P65 (ADR 0074): the leader schedule (`PUT /projects/{id}/leaders`, `base_version`)
+  leaders: 'Leader schedule',
+  leader_schedule: 'Leader schedule',
 };
 
 /** "leader_engineer_id" → "Project leader"; an unknown key is humanised. */

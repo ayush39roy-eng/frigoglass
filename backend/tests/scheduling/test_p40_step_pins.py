@@ -124,12 +124,17 @@ def test_new_fields_default_to_empty_and_false() -> None:
     # asdict order of every pre-P40 field are unchanged.
     names = [f.name for f in dataclasses.fields(ProjectInput)]
     # P53 (R53-2b): `actual_end_week` follows, last.
-    assert names[-2:] == ["step_pins", "actual_end_week"]
-    # P62 (ADR 0071): `lab_hold_weeks` follows the P40 flags, last.
-    assert [f.name for f in dataclasses.fields(StepSchedule)][-3:] == [
+    # P65 (ADR 0074): `leader_schedule` follows, last.
+    assert names[-3:] == ["step_pins", "actual_end_week", "leader_schedule"]
+    # P62 (ADR 0071): `lab_hold_weeks` follows the P40 flags; P63 (ADR 0072):
+    # `passed` follows it; P65 (ADR 0074): `leader_segments`, `no_leader`, last.
+    assert [f.name for f in dataclasses.fields(StepSchedule)][-6:] == [
         "pinned",
         "manual_overlap",
         "lab_hold_weeks",
+        "passed",
+        "leader_segments",
+        "no_leader",
     ]
     # P42 (ADR 0056): `not_scheduled_priority` / `counts_toward_year` follow.
     assert [f.name for f in dataclasses.fields(ProjectScheduleOutcome)][-4:-2] == [
@@ -150,6 +155,9 @@ def test_canonical_input_omits_empty_step_pins_and_keeps_a_set_one() -> None:
     for proj in raw["projects"]:
         proj.pop("band_rank")
         proj.pop("actual_end_week")  # P53 (R53-2b): omitted at None
+        proj.pop("leader_schedule")  # P65 (ADR 0074): omitted when empty
+    for eng in raw["engineers"]:
+        eng.pop("inactive_weeks")  # P65 (ADR 0074): omitted when empty
     for lt in raw["lead_times"]:
         lt.pop("lab_hold_weeks")  # P62 (ADR 0071): omitted at None
     del raw["projects"][0]["step_pins"]
@@ -171,6 +179,8 @@ def test_canonical_output_omits_the_p40_flags_at_their_defaults() -> None:
         for s in o["steps"]:
             del s["pinned"], s["manual_overlap"]
             del s["lab_hold_weeks"]  # P62 (ADR 0071): omitted at None
+            del s["passed"]  # P63 (ADR 0072): omitted at False
+            del s["leader_segments"], s["no_leader"]  # P65 (ADR 0074): at defaults
     assert data == raw
     pinned_out, _ = _run(_si(_project(step_pins=(_pin("PDD-E", 20, 23),))))
     pdata = canonical_schedule_output_asdict(pinned_out)["project_outcomes"][0]

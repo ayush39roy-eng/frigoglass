@@ -71,10 +71,12 @@ from services.band_rank import band_sizes, with_band_size
 from services.display_labels import stage_status_label
 from services.hub_scope import hub_scope_filter, is_engineer_self_scoped, is_hub_in_scope
 from services.outcome_buckets import outcome_bucket
+from services.passed_steps import live_passed_step_ids, run_row_books_nothing
 from services.priority_applicability import served_priority_label
 from services.priority_capacity_fill import compute_capacity_fill
 from services.progress import project_progress_pct
 from services.project_access import effective_project_access
+from services.run_row_leaders import books_engineer_filter
 from services.schedule_readiness import served_outcome_label
 from services.scoring_rubric import (
     dimension_score_models,
@@ -111,6 +113,7 @@ def is_step_skipped(
     effort_weeks: int | None,
     excluded: bool = False,
     lab_hold_weeks: int | None = None,
+    step_id: str | None = None,
 ) -> bool:
     """THE service-side skip predicate (ADR 0041 R5 as revised by ADR 0046
     §B / OR-2; contract P33 F4; R35-1) on `(plan_weeks, kind, cert,
@@ -130,6 +133,8 @@ def is_step_skipped(
         effort_weeks=effort_weeks,
         excluded=excluded,
         lab_hold_weeks=lab_hold_weeks,
+        # ADR 0073 R64-8: an added step never follows the figure.
+        step_id=step_id,
     )
 
 
@@ -186,6 +191,7 @@ def row_is_skipped(
         effort_weeks=row.effort_weeks,
         excluded=row.excluded,
         lab_hold_weeks=row.plan_lab_hold_weeks,
+        step_id=getattr(row, "step_template_id", None),
     )
 
 
@@ -208,6 +214,7 @@ def row_effective_weeks(
         effort_weeks=row.effort_weeks,
         excluded=row.excluded,
         lab_hold_weeks=row.plan_lab_hold_weeks,
+        step_id=getattr(row, "step_template_id", None),
     )
 
 
@@ -306,6 +313,9 @@ def row_span_fte(
     # P40 (ADR 0054 R40-3): a pinned row sits on its pin; no FTE span.
     if run_step.pinned:
         return None
+    # ADR 0074 (R65-8): a span across a leader handover has no single FTE.
+    if getattr(run_step, "leader_segments", None):
+        return None
     if run_step.span_fte is not None:
         return float(run_step.span_fte)
     if fte_by_engineer is None:
@@ -364,7 +374,8 @@ def health_badge(
     if finish > plan_year_end_week(run_current_week):
         return "off_track"
     for step in run_steps:
-        if step.skipped:
+        if run_row_books_nothing(step):
+            # Skipped (I33) or passed (ADR 0072 I68): books nothing, never late.
             continue
         live = live_by_step.get(step.step_template_id)
         overrun = stage_overrun(step, live, row_span_fte(step, fte_by_engineer, frozen=frozen))
@@ -459,7 +470,8 @@ async def get_scoped_project_or_404(
         else:
             active = await get_active_run(db)
             assigned = select(ScheduleRunProjectStep.project_id).where(
-                ScheduleRunProjectStep.assigned_engineer_id == engineer_id,
+                # ADR 0074 (R65-8): as assignee or segment leader.
+                books_engineer_filter(engineer_id),
                 ScheduleRunProjectStep.schedule_run_id == (active.id if active else None),
             )
             stmt = stmt.where(
@@ -816,6 +828,15 @@ async def build_workspace(
         else {}
     )
 
+    # ADR 0072 (R63-3): a passed step has remaining 0 (I25) and counts as
+    # complete in the progress weight (I12); from the live rows.
+    passed = live_passed_step_ids(
+        project,
+        live_rows,
+        kinds={t.id: t.kind for t in templates},
+        predecessors={t.id: tuple(t.predecessor_ids or ()) for t in templates},
+    )
+
     stages: list[WorkspaceStage] = []
     for t in templates:
         live = live_by_step.get(t.id)
@@ -835,6 +856,7 @@ async def build_workspace(
                 effort_weeks=live.effort_weeks,
                 excluded=live.excluded,
                 lab_hold_weeks=live.plan_lab_hold_weeks,
+                step_id=t.id,
             )
             if live is not None
             else 0
@@ -878,7 +900,10 @@ async def build_workspace(
                 actual_end_week=live.actual_end_week if live is not None else None,
                 status=status_,
                 percent_complete=percent,
-                remaining_weeks=0 if skipped else derive_remaining(duration, percent, override),
+                remaining_weeks=(
+                    0 if skipped or t.id in passed
+                    else derive_remaining(duration, percent, override)
+                ),
                 remaining_weeks_override=override,
                 blocked_reason=live.blocked_reason if live is not None else None,
                 assigned_engineer_name=_engineer_name_if_self(
@@ -907,7 +932,7 @@ async def build_workspace(
     kind_by_step = {t.id: t.kind for t in templates}
     progress = project_progress_pct(
         (
-            r.percent_complete,
+            100 if r.step_template_id in passed else r.percent_complete,
             row_effective_weeks(
                 r,
                 kind_by_step.get(r.step_template_id, WorkflowStepKind.DESIGN),

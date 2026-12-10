@@ -67,6 +67,8 @@ from models.project import Project
 from models.schedule import ScheduleRun, ScheduleRunProjectStep
 from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate
 from services.active_run import get_active_run
+from services.passed_steps import run_row_books_nothing
+from services.run_row_leaders import row_engineer_ids
 from services.workspace import row_is_skipped, row_own_effort_kinds
 
 TrackingStatus = Literal["live", "due", "overdue", "idle"]
@@ -104,7 +106,8 @@ def _is_skipped(
     live row.
     """
 
-    if run_step is not None and run_step.skipped:
+    if run_step is not None and run_row_books_nothing(run_step):
+        # ADR 0072 (R63-3): a passed step books nothing and is never due.
         return True
     # ADR 0041 R5 / ADR 0046 §B: the one skip predicate on the live row, so
     # a stage zeroed since the run was computed is never due. `own_effort`
@@ -345,6 +348,9 @@ async def due_stages_for(
             )
             if e is not None
         }
+        if run_step is not None:
+            # ADR 0074 (R65-8): every segment leader of the row is an assignee.
+            assignees |= row_engineer_ids(run_step)
         grouped[live.project_id].append(
             DueStage(
                 project_id=live.project_id,

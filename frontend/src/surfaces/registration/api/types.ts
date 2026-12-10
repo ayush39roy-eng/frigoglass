@@ -102,6 +102,9 @@ export interface ProjectRead {
    *  by the seed / migration, not by a person. Shown as a "Provisional" badge
    *  next to the leader. Not writable; a PATCH to a different leader clears it. */
   leader_is_provisional: boolean;
+  /** P65 (ADR 0074, R65-1): the project has a leader schedule, so its single
+   *  leader is set there (the single-leader edit answers 422 LEADER_SCHEDULE_SET). */
+  has_leader_schedule: boolean;
   category: ProjectCategory | null;
   type: ProjectType | null;
   priority: ProjectPriority | null;

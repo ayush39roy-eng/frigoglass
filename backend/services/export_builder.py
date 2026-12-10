@@ -72,11 +72,13 @@ from models.enums import (
 from scheduling.weeks import WEEK_BASE_YEAR
 from services import plan_clock
 from services.category_type_filter import UNMAPPED, as_list
+from services.passed_steps import PASSED_STATUS_LABEL
 from services.priority_applicability import (
     NOT_APPLICABLE_FILTER,
     PRIORITY_NOT_APPLICABLE_LABEL,
     PriorityFilterValue,
 )
+from services.week_labels import week_label
 from services.xlsx_writer import (
     FORMULA_TRIGGERS,
     OUTCOME_STYLES,
@@ -850,6 +852,9 @@ async def build_gantt_sheets(
         "kind",
         # P43-R01 (workflow A3): a skipped step has weeks but no drawn bar.
         "skipped",
+        # P63 (ADR 0072 R63-3): the live stage status, or "Passed (not
+        # recorded)" on a passed row.
+        "step_status",
         "sequence_order",
         "duration_weeks",
         # P62 (ADR 0071, contract P62 §5): the lab row's booked room weeks
@@ -860,6 +865,9 @@ async def build_gantt_sheets(
         "actual_start_week",
         "actual_end_week",
         "assigned_engineer_name",
+        # P65 (ADR 0074 R65-8): the leader per span segment when the row
+        # crosses a handover (blank otherwise).
+        "leader_segments",
         "assigned_chamber_code",
         "eng_conflict",
         "chamber_overlap",
@@ -902,6 +910,9 @@ async def build_gantt_sheets(
                     "step_name": step.step_name,
                     "kind": step.kind.value if hasattr(step.kind, "value") else step.kind,
                     "skipped": step.skipped,
+                    "step_status": (
+                        PASSED_STATUS_LABEL if step.passed else _value(step.status)
+                    ),
                     "sequence_order": step.sequence_order,
                     "duration_weeks": step.duration_weeks,
                     "lab_hold_weeks": step.lab_hold_weeks,
@@ -910,6 +921,7 @@ async def build_gantt_sheets(
                     "actual_start_week": step.actual_start_week,
                     "actual_end_week": step.actual_end_week,
                     "assigned_engineer_name": step.assigned_engineer_name,
+                    "leader_segments": _leader_segments_text(step.leader_segments),
                     "assigned_chamber_code": step.assigned_chamber_code,
                     "eng_conflict": step.eng_conflict,
                     "chamber_overlap": step.chamber_overlap,
@@ -971,10 +983,25 @@ async def build_gantt_sheets(
         {GANTT_DATA_SHEET: (headers, rows)},
         title="Gantt — schedule data",
         context=context,
-        labels={"lab_hold_weeks": "Room weeks"},
+        labels={
+            "lab_hold_weeks": "Room weeks",
+            "step_status": "Step status",
+            "leader_segments": "Leaders by week",
+        },
         charts={GANTT_SHEET: chart},
         summaries={SUMMARY_SHEET: summary},
         order=[SUMMARY_SHEET, GANTT_SHEET, GANTT_DATA_SHEET],
+    )
+
+
+def _leader_segments_text(segments: Sequence[Any] | None) -> str | None:
+    """P65 (R65-8): `Name (week label – week label); …`, or None."""
+
+    if not segments:
+        return None
+    return "; ".join(
+        f"{seg.engineer_name} ({week_label(seg.from_week)} – {week_label(seg.to_week)})"
+        for seg in segments
     )
 
 
@@ -1090,6 +1117,7 @@ def gantt_chart_from_rows(
                         resource=st.assigned_engineer_name or st.assigned_chamber_code,
                         skipped=st.skipped,
                         pinned=st.pinned,
+                        passed=st.passed,
                     )
                     for st in p.steps
                 ],

@@ -195,6 +195,28 @@ class ScheduleRunProjectStep(Base):
     #: Bounded by the booked span, not `duration_weeks` (a tail / Done span /
     #: pin can be longer than the step's `eff`, P62-T03 note 4).
     lab_hold_weeks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: P63 (ADR 0072 R63-2 / I68, migration `p72a`): a Not Started step the
+    #: project has already moved beyond. Books nothing: `duration_weeks = 0`,
+    #: start = end = the marker week, no engineer / chamber / hold. The
+    #: engine's `StepSchedule.passed`, stored as-is; false on older rows.
+    passed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    #: P65 (ADR 0074 R65-8, I70, migration `p74a`): when a design row's span
+    #: crosses a leader handover, the leader per segment,
+    #: `[{"engineer_id": str, "from_week": int, "to_week": int}]` (absolute
+    #: weeks, inclusive). NULL otherwise (one leader for the whole span, the
+    #: row's `assigned_engineer_id`) and on rows written before p74a.
+    #: `none_as_null`: no segments is SQL NULL, never JSON `null`.
+    leader_segments: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
+    #: P65 (R65-9, migration `p74a`): the engine's `StepSchedule.no_leader`, a
+    #: design row (frozen span / fixed placement) that occupies a week no
+    #: leader-schedule row covers; that week books nobody. False on older rows.
+    no_leader: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
 
     schedule_run: Mapped[ScheduleRun] = relationship(back_populates="project_steps")
     project: Mapped[Project] = relationship(back_populates="schedule_run_steps")

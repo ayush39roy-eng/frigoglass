@@ -39,6 +39,7 @@ from services.priority_applicability import (
     priority_applicable,
     served_priority_label,
 )
+from services.run_row_leaders import books_engineer_filter
 
 
 class _Compared(NamedTuple):
@@ -88,7 +89,8 @@ async def _own_assignment_project_ids(
         select(ScheduleRunProjectStep.project_id)
         .where(
             ScheduleRunProjectStep.schedule_run_id == run_id,
-            ScheduleRunProjectStep.assigned_engineer_id == engineer_id,
+            # ADR 0074 (R65-8): as assignee or segment leader.
+            books_engineer_filter(engineer_id),
         )
         .distinct()
     )

@@ -125,6 +125,7 @@ async def test_get_settings_shape_and_derived_figures(db_session):
         "kind": "design",
         "sequence_order": 1,
         "predecessor_ids": [],
+        "added": False,  # ADR 0073 (P64-T03)
     }
     assert len(body["lead_times"]) == 98
     # P33-T09 (contract C1): each row carries its signed gap and the

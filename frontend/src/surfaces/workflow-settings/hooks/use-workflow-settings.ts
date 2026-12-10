@@ -13,6 +13,7 @@ import { queryKeys } from '@/lib/query-keys';
 import type { WorkflowId } from '@/types/enums';
 
 import {
+  createStep,
   fetchBEquivalent,
   fetchCategoryTimelines,
   fetchWorkflowSettings,
@@ -23,6 +24,8 @@ import {
 } from '../api/workflow-settings-api';
 import type {
   ChamberSettingUpdateRequest,
+  StepCreateRequest,
+  StepCreateResponse,
   HubCalendarUpdateRequest,
   StepsUpdateRequest,
   WorkflowSettingsSaveResult,
@@ -98,5 +101,27 @@ export function useSaveChamber() {
     mutationFn: ({ chamberId, body }: { chamberId: string; body: ChamberSettingUpdateRequest }) =>
       saveChamber(chamberId, body),
     onSuccess: (result) => afterSave(queryClient, result),
+  });
+}
+
+/**
+ * P64 (ADR 0073): Super Admin adds a step. The new workflow settings come back
+ * in the 201 body; the settings, template and every view that lists steps (or
+ * the projects that just got a 0-week copy) are fetched again. No run starts.
+ */
+export function useCreateStep() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ workflowId, body }: { workflowId: string; body: StepCreateRequest }): Promise<StepCreateResponse> =>
+      createStep(workflowId, body),
+    onSuccess: (result) => {
+      queryClient.setQueryData(queryKeys.workflowSettings(), result.settings);
+      invalidateTemplateQueries(queryClient);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workflowCategoryTimelines() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workflowBEquivalent() });
+      for (const key of [['gantt'], ['capacity'], ['projects'], ['dashboard'], queryKeys.workflowTemplate(), ['chambers']]) {
+        void queryClient.invalidateQueries({ queryKey: key });
+      }
+    },
   });
 }

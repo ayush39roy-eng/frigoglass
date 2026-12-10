@@ -214,7 +214,8 @@ async def excluded_steps_by_project(
 
 _WEEK_LABEL = re.compile(r"^w\s*(\d{1,2})\s+(\d{4})$")
 _WEEK_SHORT = re.compile(r"^w\s*(\d{1,2})(?:\s+'(\d{2}))?$")
-_STEP_LEAD = re.compile(r"^(PDD|OEM)\s*-\s*([A-N])\b", re.IGNORECASE)
+#: ADR 0073 (R64-2): steps A–Z (O–Z are added steps).
+_STEP_LEAD = re.compile(r"^(PDD|OEM)\s*-\s*([A-Z])\b", re.IGNORECASE)
 _RANK_TAIL = re.compile(r"(\d{1,4})\s*$")
 
 

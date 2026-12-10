@@ -209,6 +209,9 @@ export interface DeliveryRegionRow {
 /** One row of GET /dashboard/projects (the "analytics breakdown with filters"). */
 export interface ProjectFilterRow {
   project_id: Id;
+  /** P65 (ADR 0074, R65-1): the project has a leader schedule; the register's
+   *  leader select is locked ("Set by the leader schedule"). */
+  has_leader_schedule: boolean;
   /** P57 (ADR 0067): false for a Commercialized / Cancelled project (priority "Not applicable"). */
   priority_applicable: boolean;
   project_name: string;

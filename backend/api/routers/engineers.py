@@ -91,6 +91,11 @@ from services.engineer_status import (
 from services.hub_scope import hub_scope_filter, is_hub_in_scope
 from services.plan_clock import PlanClock, get_plan_clock
 from services.priority_move import decide_auto_recalc_batch, dispatch_auto_recalc_batch
+from services.project_leaders import (
+    LEADER_SCHEDULE_SET,
+    LEADER_SCHEDULE_SET_MESSAGE,
+    projects_with_leader_schedule,
+)
 from services.rate_limit import TokenBucketLimiter
 
 router = APIRouter(prefix="/engineers", tags=["capacity-planning", "engineers"])
@@ -599,9 +604,19 @@ async def deactivate_engineer(
     # --- Per-row checks (422, with the row index). -------------------------------
     by_id = {p.id: p for p in projects}
     errors: list[dict[str, Any]] = []
+    # P65 (ADR 0074 R65-1): a project with a leader schedule changes its
+    # current leader through `PUT /projects/{id}/leaders` only. Its rows are
+    # locked above (`FOR UPDATE`), and a leaders PUT locks this engineer
+    # `FOR SHARE` first, so the set cannot change under this check.
+    scheduled = await projects_with_leader_schedule(db, by_id)
     for index, row in enumerate(body.reassignments):
         project = by_id[row.project_id]
         leader_id = row.leader_engineer_id
+        if project.id in scheduled:
+            errors.append(
+                _row_error(index, LEADER_SCHEDULE_SET, LEADER_SCHEDULE_SET_MESSAGE)
+            )
+            continue
         if leader_id is None:
             if project.frozen:
                 errors.append(

@@ -36,6 +36,7 @@ from models.workspace import ProjectComment, ProjectFile
 from scheduling.workflow import derive_remaining
 from services.active_run import get_active_run
 from services.display_labels import agent_health_label, stage_status_label
+from services.passed_steps import live_passed_step_ids
 from services.priority_applicability import effective_priority_display
 from services.progress import project_progress_pct
 from services.workflow_durations import display_duration_weeks
@@ -123,6 +124,13 @@ async def build_agent_context(db: AsyncSession, project: Project) -> dict[str, A
             .all()
         )
     run_by_step = {s.step_template_id: s for s in run_steps}
+    # ADR 0072 (R63-3): remaining 0 (I25) and complete for progress (I12).
+    passed = live_passed_step_ids(
+        project,
+        live_rows,
+        kinds={t.id: t.kind for t in templates},
+        predecessors={t.id: tuple(t.predecessor_ids or ()) for t in templates},
+    )
 
     stages: list[dict[str, Any]] = []
     for t in templates:
@@ -144,6 +152,7 @@ async def build_agent_context(db: AsyncSession, project: Project) -> dict[str, A
                 effort_weeks=live.effort_weeks,
                 excluded=live.excluded,
                 lab_hold_weeks=live.plan_lab_hold_weeks,
+                step_id=t.id,
             )
             if live is not None
             else 0
@@ -181,7 +190,7 @@ async def build_agent_context(db: AsyncSession, project: Project) -> dict[str, A
                 "percent_complete": percent,
                 "remaining_weeks": (
                     0
-                    if skipped
+                    if skipped or t.id in passed
                     else derive_remaining(
                         duration, percent, live.remaining_weeks_override if live else None
                     )
@@ -205,7 +214,7 @@ async def build_agent_context(db: AsyncSession, project: Project) -> dict[str, A
     kind_by_step = {t.id: t.kind for t in templates}
     progress = project_progress_pct(
         (
-            r.percent_complete,
+            100 if r.step_template_id in passed else r.percent_complete,
             row_effective_weeks(
                 r,
                 kind_by_step.get(r.step_template_id, WorkflowStepKind.DESIGN),

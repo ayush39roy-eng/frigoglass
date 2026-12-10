@@ -52,13 +52,13 @@ import {
   EffortValue,
   HubSelect,
   LabTestingToggle,
-  LeaderSelect,
   StatusMismatchMark,
   StatusSelect,
   UnassignedFlag,
   WeekDateInput,
   WeekValue,
 } from './register-edit-cells';
+import { RegisterLeaderSelect } from './register-leader-cell';
 import { StepChips, type StepChipState } from './step-chips';
 
 /**
@@ -627,7 +627,8 @@ export function ProjectsTable({
             const value = edit.values(row).leader_engineer_id;
             return (
               <span className="flex min-w-0 flex-col gap-0.5">
-                <LeaderSelect
+                <RegisterLeaderSelect
+                  locked={row.has_leader_schedule}
                   value={value}
                   servedId={row.leader_engineer_id}
                   servedName={row.leader_name}

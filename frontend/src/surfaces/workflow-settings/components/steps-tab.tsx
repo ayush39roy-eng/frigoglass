@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Save, Undo2 } from 'lucide-react';
+import { Plus, Save, Undo2 } from 'lucide-react';
 
 import { StepKindBadge } from '@/components/shared/step-kind-badge';
 import { STEP_KIND_META } from '@/components/shared/step-kind-meta';
@@ -15,9 +15,16 @@ import { ConfirmDialog } from '@/surfaces/planning/components/confirm-dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { useIsSuperAdmin } from '@/lib/auth/super-admin';
 import { WORKFLOW_STEP_KINDS, type WorkflowId, type WorkflowStepKind } from '@/types/enums';
 
-import type { WorkflowSetting, WorkflowSettingsSaveResult, StepsUpdateRequest } from '../api/types';
+import type {
+  StepsUpdateRequest,
+  WorkflowSetting,
+  WorkflowSettingsCategory,
+  WorkflowSettingsSaveResult,
+} from '../api/types';
+import { AddStepDialog, StepAddedToast } from './add-step-dialog';
 import { parallelPeers, validateDag } from '../lib/dag';
 import { DagDiagram } from './dag-diagram';
 import { PredecessorPicker } from './predecessor-picker';
@@ -25,7 +32,8 @@ import { saveErrorMessage } from './save-error';
 import { kindChangeExplanation } from '../lib/kind-copy';
 
 /**
- * Steps & precedence (ADR 0009). Per workflow: the 14 steps with their kind
+ * Steps & precedence (ADR 0009). Per workflow: its steps (14, plus any a Super
+ * Admin added — P64, ADR 0073, tagged "Added") with their kind
  * badge, a "Can start after…" multi-select of EARLIER steps, and the derived
  * "runs in parallel with X, Y" summary; plus the inline DAG diagram. The
  * client-side check (`validateDag`) mirrors the server's so an invalid graph
@@ -36,17 +44,27 @@ import { kindChangeExplanation } from '../lib/kind-copy';
  * Every kind change goes through a confirm dialog, because it moves load
  * between engineers (design), chambers (lab) and nobody (elapsed) for every
  * project on this workflow once the schedule is recalculated.
+ *
+ * P64 (ADR 0073): "Add step" — shown to Super Admin only (ADR 0058 pattern;
+ * the server answers anyone else 403).
  */
 export interface StepsTabProps {
   workflows: WorkflowSetting[];
+  /** P64: the categories (rank order) — the add-step dialog's weeks table. */
+  categories?: readonly WorkflowSettingsCategory[];
   canWrite: boolean;
   onSave: (workflowId: string, body: StepsUpdateRequest) => Promise<WorkflowSettingsSaveResult>;
   saving: boolean;
 }
 
-export function StepsTab({ workflows, canWrite, onSave, saving }: StepsTabProps): React.JSX.Element {
+export function StepsTab({ workflows, categories = [], canWrite, onSave, saving }: StepsTabProps): React.JSX.Element {
   const [workflowId, setWorkflowId] = React.useState<WorkflowId>(workflows[0]?.id ?? 'PDD');
   const workflow = workflows.find((w) => w.id === workflowId) ?? workflows[0];
+  const superAdmin = useIsSuperAdmin();
+  const canAdd = superAdmin && canWrite;
+  const [adding, setAdding] = React.useState(false);
+  const [toast, setToast] = React.useState<string | null>(null);
+  const dismissToast = React.useCallback(() => setToast(null), []);
 
   return (
     <div className="space-y-4">
@@ -66,8 +84,20 @@ export function StepsTab({ workflows, canWrite, onSave, saving }: StepsTabProps)
         ))}
       </ToggleGroup>
       {workflow ? (
-        <WorkflowStepsEditor key={workflow.id} workflow={workflow} canWrite={canWrite} onSave={onSave} saving={saving} />
+        <WorkflowStepsEditor
+          // P64: a new step (or new `sequence_order`s) re-seeds the editor's drafts.
+          key={`${workflow.id}:${workflow.steps.map((st) => st.step_id).join(',')}`}
+          workflow={workflow}
+          canWrite={canWrite}
+          onSave={onSave}
+          saving={saving}
+          onAddStep={canAdd ? () => setAdding(true) : undefined}
+        />
       ) : null}
+      {canAdd && workflow ? (
+        <AddStepDialog open={adding} onOpenChange={setAdding} workflow={workflow} categories={categories} onAdded={setToast} />
+      ) : null}
+      <StepAddedToast message={toast} onDismiss={dismissToast} />
     </div>
   );
 }
@@ -77,11 +107,14 @@ function WorkflowStepsEditor({
   canWrite,
   onSave,
   saving,
+  onAddStep,
 }: {
   workflow: WorkflowSetting;
   canWrite: boolean;
   onSave: StepsTabProps['onSave'];
   saving: boolean;
+  /** P64: Super Admin only; undefined hides "Add step". */
+  onAddStep?: (() => void) | undefined;
 }): React.JSX.Element {
   const ordered = React.useMemo(
     () => [...workflow.steps].sort((a, b) => a.sequence_order - b.sequence_order),
@@ -126,8 +159,16 @@ function WorkflowStepsEditor({
     <Card>
       <CardHeader>
         <CardTitle>{workflow.id} — steps &amp; precedence</CardTitle>
-        {canWrite ? (
+        {canWrite || onAddStep ? (
           <div className="flex items-center gap-2">
+            {onAddStep ? (
+              <Button type="button" variant="secondary" size="sm" onClick={onAddStep} disabled={dirty || saving} title={dirty ? 'Save or reset your changes first' : undefined} data-testid="add-step-button">
+                <Plus />
+                Add step
+              </Button>
+            ) : null}
+            {canWrite ? (
+            <>
             <Button
               type="button"
               variant="ghost"
@@ -146,6 +187,8 @@ function WorkflowStepsEditor({
               <Save />
               {saving ? 'Saving…' : 'Save steps'}
             </Button>
+            </>
+            ) : null}
           </div>
         ) : null}
       </CardHeader>
@@ -197,7 +240,15 @@ function WorkflowStepsEditor({
                   <span className="block truncate text-text" title={s.name}>
                     {s.name}
                   </span>
-                  <span className="block font-mono text-[0.625rem] text-text-subtle">{s.code}</span>
+                  <span className="flex items-center gap-1 font-mono text-[0.625rem] text-text-subtle">
+                    {s.code}
+                    {/* P64 (ADR 0073): a step a Super Admin added. */}
+                    {s.added ? (
+                      <Badge tone="primary" className="px-1 py-0 font-sans text-[0.5625rem]" data-testid={`step-added-${s.step_id}`}>
+                        Added
+                      </Badge>
+                    ) : null}
+                  </span>
                 </div>
                 <div role="cell">
                   {canWrite ? (

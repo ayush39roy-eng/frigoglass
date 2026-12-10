@@ -87,7 +87,41 @@ WORKFLOW_STEP_TEMPLATE_SEED: Final[
     ("OEM", "OEM-N", "COMM", "Commercialization", "elapsed", 14, ("OEM-M",)),
 )
 
+#: The seeded steps of each workflow (A–N). Since ADR 0073 a workflow may
+#: have more (a Super Admin adds O–Z, R64-2); this stays 14 because the
+#: Excel plan import / import format keep their 14 step columns (R64-11).
 STEPS_PER_WORKFLOW: Final[int] = 14
+
+# --- Added workflow steps (docs/DOMAIN_RULES.md "Added workflow steps", ADR 0073) ---
+
+#: Every letter a step id may carry (R64-2): A–N seeded, O–Z added.
+STEP_ID_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+#: The seeded letters (A–N); any later letter is an added step.
+SEEDED_STEP_LETTERS: Final[str] = STEP_ID_LETTERS[:STEPS_PER_WORKFLOW]
+#: A workflow has 14..26 steps; `sequence_order` is 1..26 (R64-2).
+MAX_STEPS_PER_WORKFLOW: Final[int] = len(STEP_ID_LETTERS)
+#: Every step-id pattern (R64-2: `[A-Z]`).
+STEP_ID_PATTERN: Final[str] = r"^(PDD|OEM)-[A-Z]$"
+
+
+def step_letter_of(step_id: str) -> str | None:
+    """The letter of a `{workflow}-{letter}` step id, else None."""
+
+    head, sep, letter = step_id.rpartition("-")
+    if not sep or not head or len(letter) != 1 or letter not in STEP_ID_LETTERS:
+        return None
+    return letter
+
+
+def is_added_step_id(step_id: str) -> bool:
+    """ADR 0073: a step a Super Admin added (letter O–Z). It is outside the
+    R2 effort split (R64-6 / R64-8): its split weight is 0 and immutable, so
+    a typed effort figure never zeroes or resizes it; its length is the
+    project's own copy (`plan_weeks`)."""
+
+    letter = step_letter_of(step_id)
+    return letter is not None and letter not in SEEDED_STEP_LETTERS
+
 
 # --- Lead times (docs/DOMAIN_RULES.md "Lead times", ADR 0007) ---------------
 #
@@ -105,7 +139,7 @@ _LEAD_TIME_ROWS: Final[tuple[tuple[str, str, tuple[int, ...]], ...]] = (
     ("OEM", "C-OEM", (0, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0)),
 )
 
-_STEP_LETTERS: Final[str] = "ABCDEFGHIJKLMN"
+_STEP_LETTERS: Final[str] = SEEDED_STEP_LETTERS
 
 #: (workflow_id, category, step_id, weeks) — 7 rows × 14 steps = 98 tuples.
 LEAD_TIME_SEED: Final[tuple[tuple[str, str, str, int], ...]] = tuple(

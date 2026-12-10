@@ -26,6 +26,9 @@ const ERROR_FIELD: Record<string, PopupErrorTarget[]> = {
   WORKFLOW_CHANGE_WITH_PROGRESS: ['hub_id'],
   UNKNOWN_HUB: ['hub_id'],
   INCONSISTENT_PROGRESS: ['current_step_code'],
+  // P65 (ADR 0074, R65-1).
+  LEADER_SCHEDULE_SET: ['leader_engineer_id'],
+  LEADER_INACTIVE: ['leader_engineer_id'],
 };
 
 /** Codes shared by the step chips and the current step (contract §2.1 /

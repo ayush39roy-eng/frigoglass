@@ -52,7 +52,8 @@ export function GanttProjectLine({
   fmt = formatPlanWeek,
 }: GanttProjectLineProps): React.JSX.Element | null {
   const steps = React.useMemo(
-    () => [...project.steps].filter((s) => !s.skipped).sort((a, b) => a.sequence_order - b.sequence_order),
+    // P63 (ADR 0072): a passed step books nothing — no segment on the line.
+    () => [...project.steps].filter((s) => !s.skipped && !s.passed).sort((a, b) => a.sequence_order - b.sequence_order),
     [project.steps],
   );
   const hasActual = steps.some((s) => s.actual_start_week != null && s.actual_end_week != null);

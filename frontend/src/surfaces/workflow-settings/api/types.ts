@@ -26,6 +26,8 @@ export interface WorkflowStepSetting {
   sequence_order: number;
   /** Steps of the same workflow this step starts after. Empty only on the first. */
   predecessor_ids: string[];
+  /** P64 (ADR 0073): a step a Super Admin added (O..Z), not one of the 14 workbook steps. */
+  added: boolean;
 }
 
 export interface WorkflowSetting {
@@ -101,7 +103,7 @@ export interface WorkflowSettings {
   updated_by: string | null;
 }
 
-/** `PUT /workflow-settings/steps/{workflow_id}` — all 14 steps. */
+/** `PUT /workflow-settings/steps/{workflow_id}` — every step of the workflow (14..26, P64). */
 export interface StepsUpdateRequest {
   /** P47 (ADR 0059 C1): each step may carry `base` = `{kind, predecessor_ids}` as read. */
   steps: { step_id: string; kind: WorkflowStepKind; predecessor_ids: string[]; base?: EditBase }[];
@@ -110,6 +112,50 @@ export interface StepsUpdateRequest {
   /** P58: the same, onto every chamber that already lists this step (e.g. "PDD-H"). Never with `add_to_chambers`. */
   add_to_chambers_like?: string;
 }
+
+/**
+ * P64 (ADR 0073, R64-1…R64-8): `POST /workflow-settings/steps/{workflow_id}`,
+ * Super Admin only. Adds one step to the workflow template and a 0-week copy
+ * to every existing project of the workflow.
+ */
+export interface StepCreateRequest {
+  name: string;
+  /** `^[A-Z][A-Z0-9_]{0,29}$`; null / omitted = derived from the name by the server. */
+  code?: string | null;
+  kind: WorkflowStepKind;
+  /** The new step takes `sequence_order = after + 1` (R64-4). */
+  insert_after_step_id: string;
+  /** null = the default `[insert_after_step_id]` (R64-3). */
+  predecessor_ids?: string[] | null;
+  /** null = the default: every step whose predecessors include `insert_after_step_id`. */
+  successor_ids?: string[] | null;
+  /** Every category code of the workflow → 0..104 weeks. */
+  weeks_by_category: Record<string, number>;
+  /** Lab only: category → room weeks 0..weeks, null = Full. Omitted on design / elapsed. */
+  lab_hold_weeks_by_category?: Record<string, number | null>;
+}
+
+/** 201 body of `POST /workflow-settings/steps/{workflow_id}`. */
+export interface StepCreateResponse {
+  step_id: string;
+  /** Existing projects that got a 0-week copy of the step (R64-7). */
+  projects_updated: number;
+  settings: WorkflowSettings;
+}
+
+/** P64: the 422 codes of the add-step endpoint (`{code, detail}` envelope). */
+export const STEP_CREATE_CODES = [
+  'STEP_LIMIT',
+  'DUPLICATE_STEP_NAME',
+  'BAD_CODE',
+  'BAD_PREDECESSOR',
+  'SELF_REFERENCE',
+  'CYCLE',
+  'UNKNOWN_CATEGORY',
+  'BAD_WEEKS',
+  'LAB_HOLD_NOT_LAB',
+  'LAB_HOLD_RANGE',
+] as const;
 
 /** `PUT /workflow-settings/hub-calendars/{hub_id}` — the five editable fields. */
 export interface HubCalendarUpdateRequest {

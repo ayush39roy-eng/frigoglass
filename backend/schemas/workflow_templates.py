@@ -27,8 +27,9 @@ WEEKS_MIN, WEEKS_MAX = 0, 104
 GAP_MIN, GAP_MAX = -104, 104
 #: Contract E1: at most 20 (workflow, category) entries per change set.
 MAX_CHANGE_ENTRIES = 20
-#: A workflow has 14 steps; a change entry lists each at most once.
-MAX_STEPS_PER_ENTRY = 14
+#: A workflow has 14..26 steps (ADR 0073); a change entry lists each at most
+#: once.
+MAX_STEPS_PER_ENTRY = 26
 
 _STRICT = ConfigDict(extra="forbid", strict=True)
 #: A strict UUID refuses its JSON string form; ids opt out (as `schemas.checkin`).

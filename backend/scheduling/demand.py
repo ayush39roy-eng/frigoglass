@@ -18,7 +18,8 @@ Both invariants read `eff(p, s)` exactly as the scheduler does
     schedulable status (In Buyoff, Under Industrialization, In Development,
     In Queue) with priority ∉ {P4, Q} or frozen (ADR 0056 R42-6: a
     non-frozen P4/Q project is never scheduled; a queued P3 is). `rem` is
-    0 when eff = 0 or the stage is Done;
+    0 when eff = 0, the stage is Done or the step is passed (ADR 0072,
+    `live_passed_step_ids`);
     `derive_remaining(eff, percent_complete, remaining_weeks_override)` for
     In Progress / Blocked; eff for Not Started. Effort, never a span; not
     windowed to W52; stored progress counts for every project, frozen
@@ -70,6 +71,7 @@ from scheduling.effort_split import (
     derive_project_effort,
 )
 from scheduling.invariants import InvariantViolation
+from scheduling.passed import PassedStepRow, passed_step_ids
 from scheduling.types import (
     LAB_CONSUMPTION_PER_PROJECT_WEEK,
     PROGRESS_STATUSES,
@@ -129,11 +131,27 @@ class LiveStepRow:
     # (R62-2), and its lab demand is `min(hold, eff)` / `min(hold, rem)`
     # (I25 lab half, I66). The default keeps every pre-P62 caller unchanged.
     lab_hold_weeks: int | None = None
+    # ADR 0072 (R63-1 / R63-3, I25): the inputs of the passed-step predicate
+    # the template row does not already carry: the project's signed gap
+    # (`plan_gap_weeks`) and the template's `predecessor_ids`. When every step
+    # of a project carries `predecessor_ids` (not None), a passed step's
+    # remaining is 0 (`live_passed_step_ids`); the defaults keep every pre-P63
+    # caller unchanged (nothing is passed).
+    gap_weeks: int = 0
+    predecessor_ids: tuple[str, ...] | None = None
+    # ADR 0073 (R64-6 / R64-8, I26): the step's R2 split weight (the
+    # template's `effort_weight_weeks`) when it differs from `lead_weeks`.
+    # `None` = `lead_weeks` is the weight (every pre-P64 caller). An added
+    # step (O..Z) has weight 0 and is outside the split, yet its run-input
+    # `lead_weeks` is its own length (`plan_weeks`) even on an own-effort
+    # kind; the backend passes 0 here so I26 does not give it a share.
+    effort_weight_weeks: int | None = None
 
 
 @dataclass(frozen=True)
 class LiveProjectRow:
-    """One `projects` row with its 14 step rows.
+    """One `projects` row with its step rows (14 seeded, up to 26 with ADR
+    0073 added steps).
 
     - `capacity_hub`: `hubs.capacity_hub_id` resolved to a name (the hub
       itself when null, ADR 0042).
@@ -221,9 +239,37 @@ def live_step_lab_load_weeks(weeks: int, step: LiveStepRow) -> int:
     return booked_hold_weeks(step.lab_hold_weeks, weeks)
 
 
-def live_step_remaining_weeks(project: LiveProjectRow, step: LiveStepRow) -> int:
-    """`rem(p, s)` (I25): 0 when eff = 0 or Done; derived for In Progress /
-    Blocked; eff for Not Started. Raises `ValueError` on an unknown status."""
+def live_passed_step_ids(project: LiveProjectRow) -> frozenset[str]:
+    """ADR 0072 (R63-1) over live rows: the project's passed steps, by the
+    same predicate as the scheduler (`scheduling.passed.passed_step_ids`,
+    `eff` / skip from `live_step_effective_weeks`). Empty unless every step
+    row carries `predecessor_ids` (a pre-P63 caller passes none)."""
+
+    if not project.steps or any(s.predecessor_ids is None for s in project.steps):
+        return frozenset()
+    rows = [
+        PassedStepRow(
+            step_id=s.step_id,
+            sequence_order=s.sequence_order,
+            skipped=(eff := live_step_effective_weeks(project, s)) == 0,
+            status=s.status,
+            eff_weeks=eff,
+            gap_weeks=s.gap_weeks,
+            predecessor_ids=s.predecessor_ids or (),
+            kind=s.kind,
+        )
+        for s in sorted(project.steps, key=lambda r: (r.sequence_order, r.step_id))
+    ]
+    return passed_step_ids(rows, frozen=project.frozen, project_status=project.status)
+
+
+def live_step_remaining_weeks(
+    project: LiveProjectRow, step: LiveStepRow, *, passed: frozenset[str] | None = None
+) -> int:
+    """`rem(p, s)` (I25): 0 when eff = 0, Done or passed (ADR 0072, R63-3);
+    derived for In Progress / Blocked; eff for Not Started. Raises
+    `ValueError` on an unknown status. `passed` is the project's
+    `live_passed_step_ids` (computed here when None)."""
 
     if step.status not in PROGRESS_STATUSES:
         raise ValueError(
@@ -231,6 +277,8 @@ def live_step_remaining_weeks(project: LiveProjectRow, step: LiveStepRow) -> int
         )
     eff = live_step_effective_weeks(project, step)
     if eff == 0 or step.status == STATUS_DONE:
+        return 0
+    if step.step_id in (live_passed_step_ids(project) if passed is None else passed):
         return 0
     if step.status in (STATUS_IN_PROGRESS, STATUS_BLOCKED):
         return derive_remaining(eff, step.percent_complete, step.remaining_weeks_override)
@@ -268,11 +316,12 @@ def compute_demand_load(projects: Iterable[LiveProjectRow]) -> DemandLoad:
         if schedulable:
             design_rem[p.capacity_hub] += 0
             lab_rem[region] += 0.0
+        passed = live_passed_step_ids(p) if open_ else frozenset()
         for s in sorted(p.steps, key=lambda r: (r.sequence_order, r.step_id)):
             if s.kind not in ("design", "lab"):
                 continue
             eff = live_step_effective_weeks(p, s)
-            rem = live_step_remaining_weeks(p, s) if open_ else 0
+            rem = live_step_remaining_weeks(p, s, passed=passed) if open_ else 0
             if s.kind == "design":
                 design_year[p.capacity_hub] += eff
                 if open_:
@@ -394,6 +443,8 @@ def check_i26_effort_split(projects: Iterable[LiveProjectRow]) -> tuple[Invarian
     round_half_up(x))` over the current lead times on S′ = the weighted,
     non-excluded steps of the kind, R3 `max(1, ·)` on started steps of S′;
     `None` on every step outside an applied split, excluded steps included).
+    A step's weight is `effort_weight_weeks ?? lead_weeks` (ADR 0073: an
+    added step carries weight 0, so it never takes a share).
     Lab steps are not checked when certification testing is off (R7). A
     stored figure whose split exceeds 104 weeks on a step is itself a
     violation (R7: it must have been rejected at write), and so is a figure
@@ -408,7 +459,7 @@ def check_i26_effort_split(projects: Iterable[LiveProjectRow]) -> tuple[Invarian
                 step_id=s.step_id,
                 sequence_order=s.sequence_order,
                 kind=s.kind,
-                lead_weeks=s.lead_weeks,
+                lead_weeks=s.lead_weeks if s.effort_weight_weeks is None else s.effort_weight_weeks,
                 started=s.status != STATUS_NOT_STARTED,
                 excluded=s.excluded,
                 lab_hold_weeks=s.lab_hold_weeks,

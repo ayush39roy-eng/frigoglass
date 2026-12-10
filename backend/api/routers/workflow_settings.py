@@ -36,7 +36,7 @@ scheduler's own `scheduling.workflow.build_workflows`, called on the
 proposed templates, so the API accepts exactly what the solver accepts
 (I15). That function raises one generic `ValueError` type. A thin
 pre-check runs first to pick the contract's specific 422 `code`:
-`BAD_STEP_SET` (not exactly the workflow's 14 steps), `SELF_REFERENCE`,
+`BAD_STEP_SET` (not exactly the workflow's steps, 14..26 since ADR 0073), `SELF_REFERENCE`,
 `BAD_PREDECESSOR` (unknown, cross-workflow or duplicated reference),
 `EMPTY_PREDECESSORS` (a non-first step with none). Whatever
 `build_workflows` still rejects after that is a cycle (`CYCLE`). Changing a
@@ -59,11 +59,13 @@ from sqlalchemy import any_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+import domain_constants as dc
 from api.db import get_db
 from api.deps import (
     get_current_principal,
     principal_can,
     require_permission,
+    require_roles,
     require_workflow_templates_or_settings_read,
 )
 from api.errors import HTTP_422, CodedHTTPException
@@ -71,7 +73,7 @@ from core.principal import Principal
 from core.rbac import Action, Surface
 from models.audit import AuditLogEntry
 from models.chamber import Chamber
-from models.enums import WorkflowStepKind
+from models.enums import RoleName, WorkflowStepKind
 from models.hub import Hub, HubWorkCalendar
 from models.user import User
 from models.workflow import Workflow, WorkflowLeadTime, WorkflowStepTemplate
@@ -80,6 +82,8 @@ from scheduling.types import WorkflowStepTemplate as SchedWorkflowStepTemplate
 from scheduling.weeks import plan_year_end_week
 from scheduling.workflow import build_workflows
 from schemas.workflow_settings import (
+    AddStepRequest,
+    AddStepResponse,
     BEquivalentRow,
     CategorySetting,
     CategoryTimeline,
@@ -123,11 +127,14 @@ from services.schedule_stale import mark_all_schedulable_stale
 from services.scheduling_settings import horizon_weeks_for
 from services.template_editor import category_timelines, load_categories
 from services.workflow_previews import REFERENCE_CATEGORY, load_category_previews, ratio
+from services.workflow_step_add import add_workflow_step
 
 router = APIRouter(prefix="/workflow-settings", tags=["workflow-settings"])
 
 _read = require_permission(Surface.WORKFLOW_SETTINGS, Action.READ)
 _write = require_permission(Surface.WORKFLOW_SETTINGS, Action.WRITE)
+#: ADR 0073 R64-1 (the ADR 0058 Super-Admin-only pattern).
+_super_admin_only = require_roles(RoleName.SUPER_ADMIN)
 
 STALE_COUNT_HEADER = "X-Schedule-Stale-Count"
 AUDIT_ACTION_PREFIX = "workflow_settings."
@@ -186,6 +193,8 @@ async def build_settings_payload(
                             kind=t.kind,
                             sequence_order=t.sequence_order,
                             predecessor_ids=list(t.predecessor_ids or []),
+                            # ADR 0073: a Super-Admin-added step (O–Z).
+                            added=dc.is_added_step_id(t.id),
                         )
                         for t in steps
                     ],
@@ -503,17 +512,23 @@ async def put_workflow_steps(
     workflow = await db.get(Workflow, workflow_id)
     if workflow is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown workflow")
-    templates_stmt = select(WorkflowStepTemplate).where(
-        WorkflowStepTemplate.workflow_id == workflow_id
+    # ADR 0073 (P64-T03): the add-step lock order. The band-rank lock first
+    # (a successful save marks every schedulable project stale; 5 s, else
+    # 503 `BAND_RANK_BUSY`), then the workflow row `FOR UPDATE`, so a save
+    # and `POST /workflow-settings/steps/{id}` serialise: whichever waits
+    # re-reads the other's committed steps below (a save built before a step
+    # was added is then a `BAD_STEP_SET`, never a lost successor link).
+    await lock_band_ranks(db)
+    await db.execute(select(Workflow.id).where(Workflow.id == workflow_id).with_for_update())
+    # P47 (ADR 0059 C1): the workflow's step rows `FOR UPDATE` (id order),
+    # re-read, so the `base` comparison and the write agree.
+    templates_stmt = (
+        select(WorkflowStepTemplate)
+        .where(WorkflowStepTemplate.workflow_id == workflow_id)
+        .order_by(WorkflowStepTemplate.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    if any(s.base for s in body.steps):
-        # P47 (ADR 0059 C1): the workflow's step rows `FOR UPDATE` (id
-        # order), re-read, so the `base` comparison and the write agree.
-        templates_stmt = (
-            templates_stmt.order_by(WorkflowStepTemplate.id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
     templates = {t.id: t for t in (await db.execute(templates_stmt)).scalars().all()}
 
     submitted = [s.step_id for s in body.steps]
@@ -667,6 +682,42 @@ async def put_workflow_steps(
             "effort_rederived_projects": rederived,
             **({"chamber_stages_added": added_by_code} if added_by_code else {}),
         },
+    )
+
+
+# --- Add a step (ADR 0073, R64-1 … R64-8) -------------------------------------------
+
+
+@router.post(
+    "/steps/{workflow_id}",
+    response_model=AddStepResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_workflow_step_endpoint(
+    workflow_id: str,
+    body: AddStepRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    current_user: Principal = Depends(_super_admin_only),
+    clock: PlanClock = Depends(get_plan_clock),
+) -> AddStepResponse:
+    """Super Admin only (R64-1; 403 otherwise). One transaction
+    (`services.workflow_step_add`): the step joins the template after
+    `insert_after_step_id`, later steps shift +1, every existing project of
+    the workflow gets a 0-week copy, the schedulable ones are marked stale
+    (`X-Schedule-Stale-Count`), one `workflow_step.add` audit row. No run is
+    dispatched. 404 for an unknown workflow; 422 codes in the service."""
+
+    workflow = await db.get(Workflow, workflow_id)
+    if workflow is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown workflow")
+    result = await add_workflow_step(db, workflow, body, actor_user_id=current_user.user_id)
+    await db.commit()
+    response.headers[STALE_COUNT_HEADER] = str(result.stale_count)
+    return AddStepResponse(
+        step_id=result.step_id,
+        projects_updated=result.projects_updated,
+        settings=await build_settings_payload(db, current_user, full=True, clock=clock),
     )
 
 

@@ -14,6 +14,7 @@ import type { PriorityMoveApi } from '@/components/shared/priority-move/priority
 import { hubsInScope } from '@/components/shared/hub-filter/hub-scope';
 import { ApiError } from '@/lib/api/client';
 import { CONFLICT_COPY, sendEditWithBase } from '@/lib/api/edit-conflict';
+import { leadersSectionHref } from '@/lib/api/project-leaders';
 import type { Hub } from '@/lib/api/reference';
 import { queryKeys } from '@/lib/query-keys';
 import { cn } from '@/lib/utils';
@@ -518,6 +519,8 @@ function EditBody({
           endWeek={steps.data?.end_week ?? row?.end_week ?? null}
           errors={regErrors}
           projectLock={projectStepLock(project)}
+          // P65 (ADR 0074, R65-1): the served flag locks the single-leader field.
+          leaderSchedule={project.has_leader_schedule ? { href: leadersSectionHref(project.id) } : null}
         />
       }
       onOpenChange={(next) => {

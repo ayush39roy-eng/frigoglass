@@ -47439,3 +47439,858 @@ Fixes from "[2026-11-23] QA — urgent end-to-end What-if planner test". Not com
   - press Recalculate;
   - expected effect (T06 copy): within-year 105→103, India room load +31%, 26-00391 finishes W79 (2027 W27).
 - Phase P62 CLOSED.
+
+## [2026-11-25] P63-T01 — Passed steps: ADR 0072, rules, OQ #126 (orchestrator)
+- **Trigger:** owner screenshot, 26-S0596-14 "Coffee and vending cooler combo": TF-2 W41 '26 → W15 '27.
+- **Root cause (hosted audit log, read-only):**
+  - 18 Nov: TF-2 (In Progress since W41, 50 %) and TF-3 were excluded.
+  - 19 Nov `project.current_step_set` L → B: B..J were reset, but the excluded TF-2 was skipped (R35-4 / I34).
+  - 23 Nov: TF-2 and TF-3 were re-included, and TF-2's stale In Progress came back.
+  - The scheduler keeps the actual start (W41) and puts the tail after TF-1, so the bar spans 27 weeks.
+- **Wider scan of hosted v321 (376 projects):** about 35 projects have a started step after a Not Started applicable step.
+  - 11 SAF projects are in Commercialization while Pr. Pr / TF-2 are Not Started, which pushes their end to 2027 W35–W42.
+  - Many others have Design Detailing Done while Final Technical Brief is Not Started.
+- **Owner decisions (2026-11-25):**
+  - Coffee project: "Reset TF-2 to Not Started".
+  - The other projects: "Treat as passed". There is no data repair; the planner skips those steps.
+- **Hosted B template has parallel steps:**
+  - PDD-I has gap −4 after a 4-week PDD-H; PDD-J has gap −2 after a 1-week PDD-I, so it starts a week before PDD-I.
+  - So "passed" uses the project's own unconstrained start offsets (R63-1), not the bare workflow order.
+- **Written:**
+  - `docs/ADR/0072-passed-steps.md`;
+  - DOMAIN_RULES "Passed steps" R63-1…R63-8 and I68 (R63-6 amends R35-4 / I34; R63-7 is the one-off data fix p72a);
+  - OQ #126;
+  - IMPLEMENTATION_PLAN P63 T01–T06.
+
+## [2026-11-25] P63-T02 — engine: passed steps (ADR 0072 R63-1…R63-5, R63-8, I68) in `backend/scheduling/` — algorithm-engineer: DONE (not committed; no git index changes)
+- **Read:** DOMAIN_RULES "Passed steps" R63-1…R63-8 / I68, "How progress feeds a schedule run", "Lab hold weeks", §D signed gap, "Parallel steps"; MEMORY P62-T03 and P63-T01; IMPLEMENTATION_PLAN P63; ADR 0072.
+- **Spec conflict, needs an orchestrator ruling (not resolved here; R63-1 implemented as written):**
+  - R63-1 computes `off` "the same as `unconstrained_end_week`". In that walk an overlapping step passes its upstream end on (ADR 0043: `G(I) = max(end I, G(H))`).
+  - Hosted B (4-week H; 1-week I gap −4; 1-week J gap −2; 1-week K gap −1) therefore gives offsets **H 0, I 0, J 2, K 3**, not "J a week before H" / "K with J" as the ADR 0072 Consequences and the P63-T01 entry assume. Checked with `template_timeline` directly.
+  - So under R63-1 as written, a started J (Pr. Pr) **passes H and I**, and a started K passes J. Only steps with equal offsets are protected (e.g. a started TF-1 (I) does not pass Certification (H)).
+  - The requested golden "(b) PDD-J In Progress → H and I NOT passed" cannot hold under the binding text. Both cases are pinned in `test_p63_passed_steps.py`: `test_hosted_b_gaps_under_r63_1_as_written` and `test_golden_hosted_b_gaps_started_j_passes_h_and_i_under_r63_1`. The parallel-not-passed golden uses I started vs H (`test_golden_parallel_started_tf1_does_not_pass_certification_it_starts_with`).
+  - If the intent is "a step that may still be running in parallel is never passed", one candidate amendment is: S passes X iff `off(S) ≥ G_off(X)` (X's pass-on end in the own timeline). That gives H/I not passed by J on hosted B, and is unchanged for (a), (c) and the strict chain. It is a one-line change in `passed.passing_step_ids` plus the test flips.
+- **Built:**
+  - `passed.py` (new):
+    - `PassedStepRow(step_id, sequence_order, skipped, status, eff_weeks, gap_weeks, predecessor_ids, kind)`. **`kind` was added** (required, last field): `off` applies the R33-6 one-leader rule, as `unconstrained_end_week` / the template timeline do.
+    - `passed_step_ids(rows, *, frozen, project_status) -> frozenset[str]`.
+    - `passing_step_ids(...)`: a dict of passed id → sorted passer ids (the marker is the min `actual_start_week` of the passers).
+    - `step_start_offsets(rows)`: `off`, through `template_timeline`. Lengths are `eff`, 0 when skipped; signed gaps are ignored on a first step; there is no FTE stretch.
+    - `project_passed_step_ids(project, workflow, lead_time_table)`: the wrapper over the engine's input.
+    - `PASSED_EXCLUDED_PROJECT_STATUSES = {Cancelled, Commercialized}`.
+    - The timeline is only computed when some started step follows some Not Started step, so a normal project costs nothing (R63-8).
+  - `types.py`: `StepSchedule.passed: bool = False` (last field). It is omitted from `canonical_schedule_output_asdict` at False.
+  - `workflow.py`:
+    - `StepPlan.passed` / `passed_marker_week`, plus the `row_duration_weeks` property.
+    - `analyse_project` marks passed steps (only when `data_error is None`): remaining / span / remaining_span 0, floor and wait cleared, overlap kept (it passes its release on via `passed_release`). `duration` keeps `eff` for the I12 weight.
+    - Passed steps are removed from `held_step_ids`, and a pin on a passed step is not applied.
+    - `unconstrained_end_week`: a passed step ends at its marker and is excluded from the max.
+    - `compute_progress_pct`: a passed step counts 100.
+    - `signed_gap_weeks(row)`: `-overlap` when there is one, else `wait`.
+  - `greedy.py`: `prebook_anchored_steps` adds a zero-length `_Placement` at the marker and marks it known. The walk has an explicit passed branch. `emit` writes `duration 0` and `passed=True`. Passed rows are excluded from project start / end.
+  - `cp_sat.py`: passed steps reach the model as prebooked fixed rows (the release sets are unchanged). Extraction and LEFT_OUT `kept` rows carry `passed` and duration 0, and are excluded from project start / end.
+  - Monte Carlo has no code change: each sample re-derives passed on its own input. The lead factor scales a strict chain uniformly. With negative gaps a sample could in principle flip a near-tie; gaps are never sampled.
+  - `whatif.py` / `plan_import.py`: the leader-balancing and plan-load sums skip passed steps; the window loads and plan-import `_capacity` skip passed rows. A served `PlanImportStep` for a passed step has duration / span 0 and `editable="none"`. **No new served field**: adding one changed the pinned P38 hash, so the row's `passed` lives on the run outcome.
+  - `solver_comparison.py`: `passed` was added to the compared step fields.
+  - `demand.py`:
+    - `LiveStepRow.gap_weeks: int = 0` and `predecessor_ids: tuple[str, ...] | None = None`.
+    - `live_passed_step_ids(project)` returns empty unless every step row carries `predecessor_ids`, so pre-P63 callers are unchanged.
+    - `live_step_remaining_weeks(..., passed=None)` returns 0 for a passed step (I25 remaining). Full-year demand keeps `eff`.
+  - `invariants.py`:
+    - `_Ctx.passed` holds pid → {step: marker} from `_input_passed_steps`. It is input-derived: `_input_eff`, the first progress row, and the first timing row's signed gap, without `analyse_project`.
+    - `is_fixed` / `books_nothing` include passed steps.
+    - Passed rows are exempted from I5 (the 0-duration rule), I6 / I7 (expected 0), I21, I27 / I28 (`_not_started_steps`) and input pins (I45).
+    - I12 weighs input-passed steps at 100.
+    - **New `_check_i68_passed_steps`**: the row flag ⟺ R63-1 on the input; a passed row is not skipped, has duration 0, no engineer / chamber / hold, and start = end = marker.
+  - `__init__.py` exports: `PassedStepRow`, `passed_step_ids`, `passing_step_ids`, `project_passed_step_ids`, `step_start_offsets`, `PASSED_EXCLUDED_PROJECT_STATUSES`, `live_passed_step_ids`, `signed_gap_weeks`.
+- **Tests:** `pytest -c pytest-scheduling.ini` gives **1040 passed** (1006 before + 34 new in `tests/scheduling/test_p63_passed_steps.py`). Scheduling coverage is 95.71 %; `passed.py` is at 98 %.
+  - Goldens:
+    - (a) SAF-like: J / K passed at W40 (the min of L 40 / M 41 / N 42); N 42–48; project end 48; progress 97; CP-SAT rows are identical.
+    - (b) the parallel case described above.
+    - (c) E Done / D Not Started: D passed at W22; H 31–36 … N 42; progress 33.
+    - (d) frozen: nothing passed.
+  - Also covered:
+    - the predicate on its own: stage kinds, frozen / Cancelled / Commercialized, skipped, ties, the one-leader rule, unknown status;
+    - a pin on a passed step is ignored;
+    - the leader is free for another project;
+    - determinism and the canonical `passed` key;
+    - Monte Carlo: 20 iterations all W48;
+    - What-if finish 48;
+    - plan import: served rows and zero Greece load;
+    - I68 negatives (5);
+    - I12 negative;
+    - demand remaining 0, with and without predecessor ids.
+  - `test_p40_step_pins.py`: two field-list / canonical-strip assertions were extended for the new trailing field (as P62 did).
+- **Byte-identity proof:**
+  - A pytest plugin fingerprinted the canonical input and output of every greedy / CP-SAT call in the suite, on a `git archive HEAD` copy and on the working tree: **4316 calls, 4308 identical**.
+  - The 8 that differ are all in `test_p40_step_pins::test_blocked_hold_wins_over_a_pin`. Its input (D Blocked, A Not Started) now really contains a passed step (A), and its assertions still hold.
+  - Every golden file test passes unchanged, and the canonical / hashed input is untouched.
+- **ruff / mypy:** ruff check and format are clean. mypy on the touched files shows no finding that HEAD does not already have (the two `test_p33_gaps.py` unused-ignores are pre-existing and appear only because the new test imports that module).
+- **For P63-T03 (backend-builder):**
+  1. Build `PassedStepRow` from stored rows with `eff_weeks = eff`, `skipped` from the one skip predicate (excluded included), `gap_weeks = plan_gap_weeks`, the template `predecessor_ids` **and `kind`**.
+  2. Persist `StepSchedule.passed` (a passed row has `lab_hold_weeks` None and no engineer / chamber).
+  3. The Workspace roll-up must weigh passed steps at 100 (`project_progress_pct((100 if sid in passed else pct, eff) ...)`) to keep I12 equal to the run.
+  4. Demand builders should fill `LiveStepRow.predecessor_ids` / `gap_weeks`, or I25 remaining will still count passed steps.
+  5. The current-step skip-over (R63-3) can call `passed_step_ids` on the same rows.
+- IMPLEMENTATION_PLAN not edited (the orchestrator marks T02). **Gate:** N/A. Next: P63-T03, and the R63-1 ruling above.
+
+## [2026-11-25] P63 — R63-1 amended (orchestrator)
+- **Trigger:** P63-T02 found that the start-offset test (`off(S) > off(X)`) lets a started PDD-J pass PDD-H / PDD-I on hosted B. The engine computes B's start offsets as H 0, I 0, J 2, K 3 (ADR 0043 pass-on), not "J a week before H" as ADR 0072 first assumed.
+- **Ruling:** S passes X iff `off(S) ≥ end(X)`, where `end(X)` is X's pass-on end. This keeps the intent: a step that may still run in parallel is never passed.
+- **Where:** DOMAIN_RULES R63-1 and ADR 0072 are updated. The algorithm-engineer applies the change and flips the two tests.
+
+## [2026-11-25] P63-T02 addendum — R63-1 amendment applied in the engine (algorithm-engineer; not committed, no git index changes)
+- **Ruling applied** (orchestrator, MEMORY "P63 — R63-1 amended"): S passes X ⟺ `off(S) ≥ end(X)`. Here `end(X) = G(X) = max(off(X) + eff(X), G(pred))`, X's pass-on end in the project's own timeline (end-exclusive; a skipped step passes its release on).
+- **Code:**
+  - `passed.passing_step_ids` now compares `off[S] >= end[X]` (it was `off[S] > off[X]`).
+  - The private `_timeline(rows)` returns `(off, G)`. G is walked over `template_timeline` ends in workflow walk order.
+  - New public helper `step_pass_on_ends(rows)`, exported.
+  - The interface is otherwise unchanged (`PassedStepRow` keeps the required `kind`).
+- **Tests flipped / rewritten** in `test_p63_passed_steps.py`:
+  - hosted B (H 4 w; I −4; J −2; K −1): offsets H 0, I 0, J 2, K 3; pass-on ends 4, 4, 4, 4. A started J or K passes nothing; a started L at offset 4 passes H–K.
+  - Golden `test_golden_hosted_b_gaps_started_pr_pr_does_not_pass_h_or_i`: H is booked W31–34 on `ch-gr`, I W31, CP-SAT rows are identical.
+  - The negative-gap and pass-on-end predicate tests were rewritten.
+  - Goldens (a) SAF, (c) D passed at W22 and (d) frozen are unchanged and pass.
+- **Results:**
+  - `pytest -c pytest-scheduling.ini`: 1040 passed; coverage 95.71 %.
+  - ruff: clean.
+  - mypy: no new findings vs HEAD.
+  - Byte-identity fingerprint vs HEAD: 4316 calls, 4308 identical. The same 8 still differ, all in `test_blocked_hold_wins_over_a_pin`: D Blocked has `off 1 ≥ end(A) 1`, so A is still passed.
+
+## [2026-11-25] P63-T03 — backend: passed steps (ADR 0072 R63-2/R63-3/R63-6/R63-7, I68), migration p72a, contract P63 (backend-builder; not committed)
+- **R63-6 fix** (`services/register_steps.py` `apply_current_step`): skipped / excluded steps AFTER the new current step are now reset to Not Started (before / at C they are still never written, R35-4). The module docstring is amended, and the reset is listed in the same `project.current_step_set` audit row. New tests in `tests/test_p35_t05_register_popup.py`:
+  - the exact TF-2 sequence (exclude an In Progress K → move current to E → re-include → K Not Started, audit lists K);
+  - an excluded In Progress step before C keeps its progress.
+- **Migration `p72a_passed_steps`** (down_revision p71a):
+  - Adds `schedule_run_project_steps.passed` bool NOT NULL default false.
+  - R63-7 guarded fix: 26-S0596-14 / PDD-K → Not Started, only if K is In Progress at W41 AND PDD-B is In Progress. It writes one `project_stage.update` audit row (workspace shape, `reason: adr_0072_data_fix`, actor NULL) and sets `schedule_stale`. No run is started.
+  - **Addition:** the ADR 0041 R3/R6 effort re-derivation (trigger `stage_status`, as the stage PATCH does), only if the project has a figure or stored effort. This keeps I26. On dev, the project has neither.
+  - Constant SQL with bound params only. Downgrade drops the column only.
+  - Test `tests/test_p63_migration.py` (own container) covers the fix, both guard no-ops, idempotency and up/down/up.
+  - Dev DB up/down/up OK: p70a→p71a→p72a→p71a→p72a. On dev the fix is a no-op (dev snapshot has PDD-B Done).
+- **New `services/passed_steps.py`:**
+  - `run_row_books_nothing(row)` = skipped or passed;
+  - `live_passed_step_ids(project, rows, kinds=, predecessors=)` (R63-1 on live rows via `scheduling.passed.passed_step_ids`; `kind` filled, gap = `plan_gap_weeks`, none on the first step);
+  - `PASSED_STATUS_LABEL`.
+- **Wiring:**
+  - Persistence stores `step.passed`.
+  - `GanttStepRow.passed`.
+  - `live_current_step_id` and the cards' current stage skip passed steps.
+  - I12 progress weighs a passed step at 100 (Workspace, cards, ask_agent).
+  - Workspace / ask_agent `remaining_weeks` is 0 for a passed step.
+  - I25: `demand_load` fills `LiveStepRow.predecessor_ids` / `gap_weeks`.
+  - Exports: Gantt CSV/XLSX gets a new `step_status` column ("Step status"), and the what-if Gantt data gets `step_status` too. The drawn chart shows no bar, blank weeks and the label "(Passed (not recorded))".
+- **Run-row readers audited.** Changed to skip passed rows:
+  - Gantt: totals, weekly/current counts, start sort, held room weeks, `last_finish_week`, and `current_length_weeks` (the marker window is not a length);
+  - capacity booked (`/capacity`), utilisation matrix (explicit filter), engineer design load;
+  - `planning` resource load;
+  - `capacity_priority` remaining;
+  - project_cards `run_step_ranges` (VIP years);
+  - `health_badge` (else a past marker reads at_risk);
+  - tracking due.
+
+  Fine as-is (engineer/chamber-keyed, or `duration_weeks` > 0 filtered):
+  - `delivery_serving`, `engineer_status`, `checkin`, `checkins` router, `project_access`, `run_changes`;
+  - `run_step_effort`, `stage_overrun`, notifications, `run_retention`.
+- **Tests adjusted for R63-3 (not I34):** a later started step now passes earlier Not Started ones.
+  - `test_current_step_sets_progress_like_a_checkin` before-code is now PDD-M.
+  - `test_stage_patch_done_marks_stale_and_audits` progress now counts the passed steps before E.
+  - `GANTT_STEP_ROW_FIELDS` += `passed`.
+- **New tests:** `tests/test_p63_passed_steps_backend.py` (live predicate, run row, Gantt, register/dashboard current step, Workspace, demand I25, tracking, CSV + XLSX export, OpenAPI).
+- **Verify:**
+  - Full backend suite (excluding `tests/scheduling` and `test_migrations`): 3206 passed, 2 failed — the known p20 `gantt_step_row_contract` pin fields, and `test_openapi_frontend_contract[GanttStepRow]` (TS lacks `passed`, cleared by P63-T04).
+  - ruff clean on changed files.
+  - mypy: no errors in changed source files.
+- **Not done / for others:**
+  - The plan-import result and its export carry no `passed` flag (the engine kept the served shape for hash parity).
+  - `whatif_import.plan_current_steps` is not passed-aware.
+  - The register-steps popup `status` still shows the stored Not Started for a passed step (no new enum value).
+  - Contract: `docs/API_CONTRACT_P63.md`.
+
+## [2026-11-25] P63-T04 — frontend: passed steps on the Gantt (ADR 0072, API_CONTRACT_P63 §2) (frontend-builder; not committed)
+- **Read:** DOMAIN_RULES "Passed steps" R63-1…R63-8 / I68; MEMORY P63-T01/T02/T03 + R63-1 amendment; IMPLEMENTATION_PLAN P63; `docs/API_CONTRACT_P63.md`.
+- **Type:** `GanttStepRow.passed: boolean` (`surfaces/gantt/api/types.ts`); `P40_GANTT_STEP_PIN_DEFAULTS` gets `passed: false`. Clears backend `test_openapi_frontend_contract[GanttStepRow]` (`-k openapi_frontend_contract`: 272 passed).
+- **Copy:** new `surfaces/gantt/lib/passed-step.ts` — "Passed (not recorded)" (same as the exports), row/tooltip text "Passed (not recorded) — the project has already moved past this step", short word "Passed". Served flag only; nothing derived (I9).
+- **Rendering:**
+  - `StepBarGraphic`: a passed row draws only `PassedStepMarker` (`gantt-bars.tsx`): a ≤6 px muted, dashed-outline, neutral-hatch tick at the LEFT edge of the marker week (`planned_start_week`), `role="img"` + aria-label/title. No 1-week bar, no pin marker, no spillover chevron; nothing when the marker is off the axis. New `GANTT_PASSED_PATTERN_ID` in `GanttHatchDefs` (background is a `<path>`, so the existing "rect count" bar tests still hold).
+  - `stepBarTitle` → `passedStepTitle`: "<name> · Passed (not recorded) — … · marker W41 '26" (P62 year format kept; no week count, no planned range, no room).
+  - `StepLeftCell`: muted name, "Passed" word under it (sr-only full text), no resource, no gap chip, no narrow warning flag.
+  - `StepPinCell`: the S/E week boxes are replaced by a "Passed" box unless a pin is drafted or stored on the step (then the inputs stay so it can be cleared/edited).
+  - `StepRowBadges`: dashed outline "Passed" chip; `stepStatusLabels` → ["Passed (not recorded)"].
+  - `GanttProjectLine` (project row segments) skips passed steps.
+  - Legend entry `gantt-legend-passed`.
+- **Activity/load:** the frontend computes no per-week counts — `activity-load-strip` / step-count chips read served `weekly_active_counts` / `current_step_counts`, which the backend already excludes passed rows from (T03). Nothing else in `frontend/` reads Gantt step rows for status (What-if import results-gantt is a different served shape with no `passed`, per T03 note).
+- **Tests:** `surfaces/gantt/components/gantt-passed-steps.p63.test.tsx` (9: marker geometry/pattern, tooltip + year, off-axis, left cell/chip/labels, pin cell both ways, narrow, non-passed unchanged, project line, legend + axe). Gantt + p62 axe suites 283 passed; full vitest 2634 passed, 1 failed = known `app.test` "navigates to the Project Execution Timeline". `tsc -b` clean, eslint clean on `src/surfaces/gantt`.
+- IMPLEMENTATION_PLAN not edited (orchestrator marks T04). **Gate:** N/A. Next: P63-T05.
+
+## [2026-11-25] P63-T05 — audited run, ADR 0072 "Passed steps", disposable DB rebuilt from hosted GETs — workflow-auditor: **PASS** (advisories below; no code, not committed, no git index ops)
+- **Method** (as P62-T06; hosted GETs only, nothing written to hosted). Throwaway DB `rpd_p63audit` in `rpd-pg-dev`: `alembic upgrade head` (p71a) and `seed_demo_data --dataset client_2026 --reset` from a `git archive HEAD` (e2e0929) copy, then overlaid from hosted `/hubs`, `/engineers?status=all`, `/chambers`, `/workflow-settings` (lead times incl. `lab_hold_weeks`), `/projects` (376, paged), `/gantt` (run v321, 189 scheduled projects, 2646 step rows incl. `plan_lab_hold_weeks`; 1 inferred exclusion). Cloned to:
+  - **before** = HEAD engine, greedy W48;
+  - **after** = working tree, `alembic upgrade p72a`, greedy W48;
+  - **probe** = after + one synthetic edit (below).
+  Surfaces read from each code's own uvicorn on the copy.
+- **Fidelity:** hosted is P62-deployed but v321 is a pre-P62 run, so no hosted P62 run to match. The HEAD before-run gives 103 / 135 / 33 / 4 / 1, identical to the P62-T06 after-run.
+- **Migration p72a on the copy:** exactly one progress row changed (26-S0596-14 PDD-K In Progress 50 % @W41 → Not Started 0 %, effort 2 unchanged); one `project_stage.update` audit row (`reason: adr_0072_data_fix`, actor NULL, before/after state); only that project `schedule_stale`; no run. Diff of all 5 264 step rows before/after migration: 1 line.
+- **Figures (before → after):**
+  - Within-year **103 → 117**; spillover 172 → 158; left_out 1 → 1.
+  - Delivery by year 2026 / 2027 / 2028 / 2029 / not placed: 103/135/33/4/1 → **117/125/29/4/1**. P1 by end 2026: 16 → 29.
+  - Placed projects: 69 earlier, 11 later (capacity ripple, none with a passed step), 109 same.
+  - The 14 that enter 2026 all carry a passed step.
+  - Booked design 903 → 875; lab Σh 922 → 912 (India 681 → 672, Romania 162 → 161, Greece 79). Remaining demand: design 667 → 640, lab 787 → 777. Full-year is unchanged (1556 / 1529).
+- **Commercialization In Progress, Pr. Pr (J) + TF-2 (K) passed by N @W42.** End weeks before → after:
+  - 26SAF011 W36'27 → W48'26; 26SAF012 W21'27 → W48'26; 26SAF013 W20'27 → W48'26; 26SAF014 W43'27 → W48'26;
+  - 26SAF015 W37'27 → W48'26; 26SAF016 W38'27 → W48'26; 26SAF017 W39'27 → W48'26; 26SAF018 W35'27 → W48'26;
+  - 26-S0293 W5'27 → W48'26; 26-S0320 W37'27 → W48'26; 26IND018 W4'27 → W48'26; 26INN001-2 W39'27 → W48'26.
+  - 26-00386 FDEx3 (C) has H + J passed by N: W51'26 → W48'26.
+- **26-S0596-14 Coffee** (after p72a):
+  - TF-2 is Not Started and placed W68–69 (was 41–68); end **W23'27 → W24'27** (+1); progress 19 → 16.
+  - **No passed step** (independent derivation: passed {}). D–I are scheduled normally.
+- **Passed set:** independent R63-1 re-derivation from live rows (own script, no backend imports; eff per R35-1 / R62 partialRoom; own-timeline offsets with signed gaps, skipped pass-on and the one-leader rule; S passes X ⟺ off(S) ≥ G(X)) = engine run flags **exactly**: 49 steps in 34 projects, 0 only-engine, 0 only-mine. Marker = min passer `actual_start_week` on all 49. Rows: d = 0, start = end, no engineer / chamber / hold, not skipped.
+  - PDD-D (FTB) passed by E Done / In Progress (19): Cool-IR Planogram, 25-00366, 26-00416, 26-S0198, 26-S0310, 26-S0311 (+J by K@42), 26-S0323, 26-S0390, 26-S0399, 26IND009_1, 26SAF001–005, 26-S0400 (+PDD-A, by E/H@36).
+  - J by K: Omnisense 750 v2 @48, 25-00301 @42, 26-00413 @48, 26INN010 @48.
+  - J + K by N: the 12 above. H + J by N: 26-00386.
+  - F (PoC, 6 w) by H Done / J In Progress: 26-S0339 @36.
+- **Parallel protection:**
+  - Hosted has no B project with started J and a non-skipped Not Started H / I.
+  - Hosted has 5 B projects (BEE star 26-S0349 / 0351–0354) with K In Progress and J Not Started: off(K) 8 < G(J) 9, so J is correctly **not** passed and stays scheduled.
+  - Probe: "Cool-IR Planogram" (B, H 4 w) with J set In Progress @47. H is **not passed** (off J 9 < G(H) 11) and is booked W48–51 on a chamber; D and F are passed. Engine = derivation (50 / 50).
+- **Invariants on the after run** (engine `validate_invariants` + independent):
+  - Engine: only I37b (P1 rank 119 gap, pre-existing, same as P62-T06), before and after.
+  - **I1 PASS:** 0 engineer-weeks ≥ W48 where a free Not Started design row overlaps another booked row (In-Progress tails sized by remaining / FTE). 22 anchored-only cells are pre-existing, flagged `eng_conflict`.
+  - **I2 / I64 PASS:** 3 over-max W48 cells, anchored-only, same before and after. h = 0 ⟺ chamber NULL holds. 0 diffs vs the served utilisation-matrix chamber `week_counts`, both runs (NULL hold occupies the booked span).
+  - **I65 PASS:** no run h > duration.
+  - **I12 PASS:** my duration-weighted progress (Done or passed = 100, half-even) = run `progress_pct` on 190 / 190 and = Workspace on 34 / 34 passed projects.
+  - **I25 PASS:** engine `check_i25_demand` vs served gives 0. Independent totals (with the R42-6 P4/Q scope) equal served: design 1556 / 640, lab 1529 / 777. Passed steps remove design 28 and lab 10 from remaining.
+  - **I68 PASS:** flag ⟺ R63-1; row shape; 0 Not Started rows start before gate (engine G semantics).
+  - **I9 / I6 / I66 reconciliation PASS** (passed rows present):
+    - design booked 875 = served `design_load_booked_weeks` per hub = Σ Gantt `design_weeks`;
+    - lab 912 = served per region = Σ Gantt `lab_weeks`; 0 per-project mismatches;
+    - `/planning/resource-load` totals 875 / 912;
+    - utilisation-matrix engineer busy weeks = non-passed design rows (26 / 26);
+    - Gantt `passed` = run flags (49), and no Gantt passed row carries length / engineer / chamber / hold / room weeks;
+    - Gantt `weekly_active_counts` match the run rows with passed excluded (with passed included, 10 weeks differ);
+    - Dashboard within-year 117 = run `within_year` count; Gantt projected end = run on 375 / 375.
+  - **CP-SAT parity (R63-5):** CP-SAT on the after input (FEASIBLE, 127 s) has the identical 49 passed rows. Within-year 122 vs greedy 117; end weeks differ on 134 projects (65 earlier / 69 later): ordinary optimiser divergence, not P63.
+- **Advisories (owner / orchestrator):**
+  - (a) **OQ #126 candidates.** Steps that may still genuinely need doing:
+    - 26-00386 FDEx3: Certification (H) and Pr. Pr (J) passed because Commercialization is In Progress;
+    - 26-S0339: PoC (F, 6 w) passed;
+    - J (Pr. Pr) passed by a TF-2 started this week (W48) on Omnisense 750 v2, 26-00413 and 26INN010.
+    All are rule-consistent.
+  - (b) **Edge, not seen on hosted.** A passed step with no overlap releases successors at its marker (R63-2 literal, `passed_release`). It does not pass on a still-running upstream step. In the probe, H starts W48 while the In Progress E runs to W49. On the hosted copy, 0 such cases. If the owner wants "never before upstream work ends", that needs a ruling.
+  - (c) **Tell the owner:** within-year +14 (103 → 117), P1 2026 16 → 29; Coffee finishes 1 week later (W24'27), not earlier.
+- **Cleanup:** uvicorn :8057 / :8058 stopped; `rpd_p63audit` / `before` / `after` / `probe` dropped; hosted dumps and run JSON deleted from the scratchpad (scripts kept in `scratchpad/p63a/scripts`). Main `rpd` DB untouched (it was already at p72a). Hosted: GETs only.
+- **Verdict:** P63-T05 **PASS**. IMPLEMENTATION_PLAN row left to the orchestrator.
+
+## [2026-11-25] P63 — R63-2 amended after T05 (orchestrator)
+- **Trigger:** T05 edge case. A passed step's successor was gated only on the marker week, so it could start before still-running upstream work ended. In a synthetic test, H started at W48 while an In Progress E ran to W49. Hosted has no such case.
+- **Ruling:** successors gate on max(marker week, the upstream release the passed step would get from its own predecessors), the same pass-on as a skipped step. This keeps the order of work and needs no owner question.
+- **Remediation:** task P63-R01, before the P63 gate.
+
+## [2026-11-25] P63-R01 — passed step passes its upstream release on (R63-2 as amended after T05) — algorithm-engineer: DONE (not committed, no git index changes)
+- **Cause (workflow-auditor P63-T05):** a passed step's successors gated on the marker week only, so a successor could start while upstream work was still running.
+- **Fix:** a passed step now passes its upstream release on to its successors, as a skipped or overlapping step does. Its `G = max(marker, release)`.
+  - `workflow.passed_release` covers passed steps. `ProjectPlan.release_sources` treats a passed step like a pinned or overlapping one: `{q} ∪ ⋃R(p)`.
+  - New `ProjectPlan.has_passed`. `manual_overlap_by_row` is updated.
+  - `greedy._know` no longer records a passed step's G as its end.
+  - CP-SAT uses the release sets whenever a project has a passed step.
+  - Monte Carlo, What-if and plan import get the fix through these same engines.
+  - `invariants._row_releases` and I3's predecessor G treat input-passed steps the same way. So I3 / I15 / I27 (I68's "no non-passed Not Started row before its gate") use the new gate.
+  - The rows are otherwise unchanged: start = end = marker, duration 0.
+- **Test** `test_successor_of_a_passed_step_waits_for_still_running_upstream_work` (B; J lead 2, In Progress W47 with tail W48–49; M overlap 1, In Progress since W30, passes K but not L; CW 48):
+  - K is passed at W30, and L (elapsed, so the leader cannot mask it) is placed at **W50**.
+  - CP-SAT gives identical rows, and `unconstrained_end_week` equals the run's end.
+  - Under the old gate L lands at W48 and the validator now reports I3 / I15. I checked this by monkeypatching the old gate in a scratch run; no file was changed for it.
+  - A further negative test checks that I3 flags L moved to W48.
+- **Results:**
+  - `pytest -c pytest-scheduling.ini`: **1042 passed**; coverage 95.72 %.
+  - ruff check and format: clean. mypy: no new findings vs HEAD.
+  - Byte-identity vs HEAD: 4316 calls, 4308 identical. The same 8 still differ, in `test_blocked_hold_wins_over_a_pin`. All pre-existing fingerprints are identical to the pre-R01 P63 run (0 changed), so the fix only moves inputs with a passed step whose upstream is still running.
+
+## [2026-11-25] P63-T06 gate — security-auditor: PASS
+- **Read:** DOMAIN_RULES "Passed steps" R63-1…R63-8 / I68; MEMORY P63-T01…T05, R01 and the R63-1 / R63-2 amendments; IMPLEMENTATION_PLAN P63; the uncommitted P63 diff plus the new files (`alembic/versions/p72a_passed_steps.py`, `scheduling/passed.py`, `services/passed_steps.py`, `frontend/src/surfaces/gantt/lib/passed-step.ts`, P63 tests). Read-only review, no git index operations.
+- **Verified:**
+  - **p72a:** every statement is constant `sa.text` with bound parameters, with no interpolation. The guard (K In Progress, `actual_start_week = 41`, B In Progress) is exact and idempotent. The test checks both no-op guards, that no other project's step rows change, that no run starts, and that up/down/up works. The downgrade drops only the column. The audit row is `project_stage.update`, actor NULL, `reason adr_0072_data_fix`, and records the hold reason by length only. No financial field is read or written, and nothing is logged.
+  - **register_steps R63-6:** the router and dependencies are unchanged, so authz, hub scope and the R35-10 lock are unchanged. The frozen 409 still fires before any write. Skipped steps before or at C are still never written. A skipped step after C goes through the same `merge_stage_update` path, and its reset appears in the same `project.current_step_set` audit row.
+  - **Served `passed` (bool) and the exports:** these add no financial or engineer-level field. `step_status` holds only enum values or the constant label, and both CSV (`stringify`) and XLSX (`_text`) pass it through `neutralise_formula`.
+  - **Frontend:** no `dangerouslySetInnerHTML` or `innerHTML`. The tooltip and aria text come from constants plus `step_name` and a formatted week, rendered as React text and attributes.
+  - **Tests run:** `pytest tests/test_p63_passed_steps_backend.py tests/test_p35_t05_register_popup.py tests/test_p63_migration.py` gave 23 passed.
+
+| # | Severity | Area | Finding |
+|---|---|---|---|
+| S1 | Low | p72a scope / hosted-data rule | When the project has a figure or a stored effort value, p72a also runs the ADR 0041 R3/R6 effort re-derivation. That rewrites `effort_weeks` on other step rows of 26-S0596-14 and writes a second audit row (`project.effort_rederived`). R63-7 and ADR 0072 say "one audit row". It matches the stage-PATCH behaviour (I26), it is audited, and it is recorded in MEMORY P63-T03, but R63-7 / the ADR do not mention it. Advisory: amend R63-7, or tell the owner, before deploying to hosted. |
+| S2 | Info | p72a guard | The stage reset does not check `frozen` (only the re-derivation does). A frozen project would still be reset, while the stage PATCH would return 409. The owner approved this specific row, so this is acceptable. |
+| S3 | Info | Audit | The migration audit rows have actor NULL. This is the established migration pattern (p33c, p42a and others), and `notes` names the migration. |
+
+- **Verdict:** PASS. No High or Critical findings. IMPLEMENTATION_PLAN row left to the orchestrator.
+
+## [2026-11-25] P63-T06 gate — workflow-auditor: PASS
+- **Scope:** uncommitted working tree after P63-R01 (R63-2 amended: a passed step's successors gate on max(marker, upstream release)). Reviewed `scheduling/passed.py`, `workflow.py`, `greedy.py`, `cp_sat.py`, `invariants.py`, `demand.py`, `whatif.py`, `plan_import.py`; `services/passed_steps.py`, `register_steps.py` (R63-6), migration `p72a_passed_steps.py`, and the T03 readers. No code changed, no git index ops. Hosted: GETs only.
+- **Method:** re-ran the T05 pipeline with a fresh hosted snapshot (still run v321, week 48; 376 projects, 189 scheduled, 2646 step rows). Throwaway `rpd_p63audit` (HEAD archive: `alembic upgrade head`, `seed_demo_data client_2026`, hosted overlay) → `rpd_p63after` (working tree, `alembic upgrade p72a`, greedy W48) → `rpd_p63probe` (after + Cool-IR Planogram PDD-J In Progress @47). Surfaces read from a working-tree uvicorn on the after copy. Independent scripts from T05 (no backend imports for the R63-1 derivation, I12, I25 totals, precedence).
+- **Code review vs R63-1…R63-8:**
+  - R63-1: `passing_step_ids` uses `off(S) ≥ G(X)` (pass-on end), frozen / Cancelled / Commercialized excluded, skipped and non-Not-Started X excluded. Matches the amended text.
+  - R63-2 / R01: `passed_release` returns max(marker, release) for a passed step; `release_sources` treats it like a pinned/overlap step; greedy `_know` no longer records the bare marker as G; CP-SAT uses release sets when `has_passed`; `unconstrained_end_week` and `manual_overlap_by_row` follow. `invariants._row_releases` and I3's predecessor G use the same gate, derived from the input (`_input_passed_steps`), not from `analyse_project`.
+  - R63-5: What-if / plan import / Monte Carlo go through the same engines; their load sums skip passed steps.
+  - R63-6: `apply_current_step` writes a skipped step only when it is AFTER C and started (reset to Not Started, percent 0, actual weeks / override / blocked reason cleared). Skipped steps before or at C are still never written; a Not Started skipped step after C is not touched. The reset is listed in the same `project.current_step_set` audit row. Correct.
+  - R63-7: on the copy, p72a changed exactly 26-S0596-14 PDD-K In Progress @W41 → Not Started 0 %.
+- **After run (R01 code), equal to T05 on every figure:** within-year **117**, spillover 158, left_out 1; engine `validate_invariants` reports only the pre-existing I37b.
+  - **I68 PASS:** 49 passed steps / 34 projects. Independent R63-1 derivation = engine flags (0 only-engine, 0 only-mine). Every passed row: d = 0, start = end = marker (min passer `actual_start_week`), no engineer / chamber / hold, not skipped.
+  - **I1 / I3 PASS:** 0 free Not Started rows that start before their gate, under both the pre-R01 and the R01 (pass-through) gate. So R01 changes nothing on hosted-like data, as T05 predicted (0 such cases). Engineer-overlap cells only on anchored / pinned / frozen rows (pre-existing). I2: 3 over-max cells, anchored-only, pre-existing.
+  - **I12 PASS:** independent duration-weighted progress (Done or passed = 100, half-even) = run `progress_pct` on 190 / 190.
+  - **I25 PASS:** engine `check_i25_demand` vs served gives 0. Independent totals = served: design 1556 / 640, lab 1529 / 777. Passed steps remove design 28 and lab 10 from remaining.
+  - **I9 / I6 / I66 reconciliation PASS:** design booked 875 = served per hub = Σ Gantt `design_weeks`; lab 912 = served per region = Σ Gantt `lab_weeks`; 0 per-project mismatches. Utilisation matrix: 0 chamber-cell diffs (1015 cells), 0 / 26 engineer busy-week diffs. `/planning/resource-load` 875 / 912. Gantt `passed` = run flags (49), and no passed Gantt row carries length / engineer / chamber / hold / room weeks. Dashboard within-year 117 = run.
+- **R01 probe (the T05 edge case):** Cool-IR Planogram (B) with J In Progress @47. D and F are passed at W47 (derivation = engine, 50 / 50). E (In Progress) runs W47–49. H is now booked **W50–53** (T05, pre-R01: W48), and skipped G is emitted at 49 = max(marker 47, E end 49). Engine invariants: only I37b. **CP-SAT** on the probe (FEASIBLE, 167 s): the identical 50 passed rows, H also W50–53, only I37b. Within-year CP-SAT 122 vs greedy 117 (ordinary optimiser divergence, same as T05).
+- **Tests re-run:** `tests/scheduling/test_p63_passed_steps.py` 36 passed; `test_p63_passed_steps_backend.py` + `test_p35_t05_register_popup.py` + `test_p63_migration.py` 23 passed.
+- **Advisories carried over from T05 (not blocking):** OQ #126 candidates (26-00386 H + J passed; 26-S0339 PoC passed; J passed by a TF-2 started at W48 on three projects); Coffee finishes one week later (W24'27).
+- **Cleanup:** uvicorn :8059 stopped; `rpd_p63audit` / `rpd_p63after` / `rpd_p63probe` dropped; hosted dumps, run JSON, the throwaway encryption key and the HEAD archive deleted from the scratchpad. Main `rpd` DB untouched. Redis db 13 was used by the local uvicorn and was not flushed (the flush was not permitted); it holds only throwaway cache.
+- **Verdict:** P63-T06 workflow leg **PASS**. IMPLEMENTATION_PLAN row left to the orchestrator.
+
+## [2026-11-25] P63-T06 gate — qa-inspector: **PASS** (ADR 0072 passed steps: T02 + addendum, T03, T04, R01; 2 new QA test files; not committed; no git index changes)
+- **Read:** DOMAIN_RULES "Passed steps" R63-1…R63-8 / I68 (incl. the R63-7 effort re-derivation line added at the gate by the security leg, docs-only, landed 01:26 mid-run); MEMORY P63-T01…T05, R63-1 amendment, R63-2 amendment, P63-R01, the T06 workflow leg; IMPLEMENTATION_PLAN P63.
+- **Tree stability:** the backend run started 2025-11-25 23:10 IST. Afterwards, the only `.py` / `.ts` / `.tsx` files newer than that start are my two QA test files (checked with `find -newer`), so no feature code moved under the runs.
+- **Coverage (thresholds ≥85 % `backend/scheduling/`, ≥70 % elsewhere):**
+  - **Scheduling 95.72 %** (6770 stmts, 290 missed). P63 modules: `passed.py` 98 (60 stmts, line 139 missed), types 100, demand 99, cp_sat 98, workflow 98, plan_import 97, greedy 95, whatif 94, invariants 93, monte_carlo 92, solver_comparison 92.
+  - **Backend 96.92 %** (22821 stmts, 702 missed). P63 files: `services/passed_steps.py` **94** (lines 107–110 missed), `register_steps` 97, `schedule_persistence` 100, `workspace` 96, `demand_load` 100, `export_builder` 98, `xlsx_writer` 99, `whatif_export` 99, `project_cards` 100, `capacity_priority` 100, `tracking` 99, `step_pins` 99, `ask_agent` 92; `api/routers/gantt` 99, `capacity` 99, `planning` 99; `schemas/gantt` 100; `models/schedule` 100.
+  - **Frontend 91.04 % lines** (88.95 % statements, 80.92 % branches, 88.9 % functions). P63 files (lines / branches): `lib/passed-step.ts` 100/100, `gantt-bars.tsx` 95/86.8, `gantt-badges.tsx` 100/88.5, `gantt-legend.tsx` 100/100, `gantt-project-line.tsx` 100/93.7, `gantt-step-row.tsx` 100/91.1, `step-pin-cell.tsx` 100/94.7, `gantt-status-labels.ts` 100/92.9, `step-row-text.ts` 100/93.9.
+- **Test results:**
+  - **Scheduling** (`pytest -c pytest-scheduling.ini`): **1044 passed, 0 failed**. That is R01's 1042 plus my 2.
+  - **Backend** (`pytest tests --ignore=tests/scheduling`, testcontainers Postgres 17; dev `rpd` DB not used): **3207 passed, 2 failed**. Both failures are the known pre-existing ones and fail only for their recorded reasons:
+    - `test_migrations::test_migration_up_down_up_down_cycle`: table count 44 vs 38.
+    - `test_p20_fte_followups::test_gantt_step_row_contract`: the extra fields are only `pin_clearable` / `pin_lapsed`. `passed` is not in the diff.
+  - **Frontend:**
+    - `npx tsc -b`: clean. `eslint src/surfaces/gantt` + the new test file: 0 problems.
+    - Full vitest with coverage: **2639 passed, 1 failed** (317 files). The failure is the known `app.test.tsx` "navigates to the Project Execution Timeline surface on nav click" (Zoom slider not found).
+    - A first coverage run also failed 3 × `ProjectWorkspacePage.edit-conflict` (10 s timeouts) and 1 × `WorkflowSettingsPage` "empty predecessor set" (multiple `alert`). This is the same contention set as P62-T07. Both files pass in isolation (24/24), and the re-run shows only app.test. Not P63.
+- **Golden files:** green and byte-identical.
+  - `test_golden_files.py`, `test_p9_golden.py`, `_fixtures.py` and `_whatif_fixtures.py` have no diff vs HEAD, and they pass in the 1044.
+  - The only edited pre-existing scheduling test is `test_p40_step_pins.py` (trailing `passed` field in the field-list / canonical-strip assertions). No pinned digest changed.
+  - I did not repeat the T02/R01 fingerprint differential (4316 calls, 4308 identical; the 8 that differ are all `test_blocked_hold_wins_over_a_pin`, whose input really has a passed A, as explained there). I rely on it together with the unchanged golden files.
+- **Contract tests:** `test_openapi_frontend_contract.py` **272 passed**. `GanttStepRow` matches exactly, including `passed: boolean`, and `_PENDING_FRONTEND_FIELDS` is `{}`.
+- **Migration:**
+  - Alembic has a single head, `p72a_passed_steps` (down_revision `p71a_lab_hold_weeks`).
+  - `test_p63_migration.py` passed in the backend run, in its own container. It checks: seed → down to p71a → guard no-ops (PDD-B Done; K started at W42) → up to p72a → the column is NOT NULL default false and 0 rows are passed → K reset with one `project_stage.update` audit (`reason adr_0072_data_fix`, actor NULL) plus one `project.effort_rederived` (`trigger stage_status`) → stale set, no run, no other project's stage changed → idempotent second pass → down (column dropped, the data fix is not reverted) → up to head.
+  - The migration SQL is constant `sa.text` with bound params only.
+  - The known `test_migrations` cycle failure (44 vs 38) is pre-existing.
+- **Test quality of the P63 tests (reviewed):**
+  - **TF-2 sequence** (`test_p35_t05_register_popup::test_current_step_move_back_resets_an_excluded_later_step`): exclude an In Progress K (asserts R35-4 keeps 50 % @W28) → move current back to E (asserts excluded K is reset to Not Started / 0 / NULLs, J reset, E In Progress) → re-include (asserts K stays Not Started, current step E, I34 clean). It also checks that the audit row lists E/J/K with K before = In Progress @28 and after = Not Started, with no financial fields. The companion test checks that an excluded step BEFORE C keeps its progress. **Good.**
+  - **Hosted-B parallel:** predicate tests pin offsets H0/I0/J2/K3 and pass-on ends 4/4/4/4. A started J or K passes nothing; a started L passes H–K. The engine golden `test_golden_hosted_b_gaps_started_pr_pr_does_not_pass_h_or_i` books H W31–34 on `ch-gr` and I W31, with CP-SAT rows identical. **Good.**
+  - **Gap found:** there was no engine-level run for the hosted "BEE star" shape (K In Progress, J Not Started) and no engine run of a started L passing the whole group. Added (below).
+  - **Successor waits for upstream** (`test_successor_of_a_passed_step_waits_for_still_running_upstream_work`): hand-derived. K is passed @30; J runs W47–49; L is at W50, not W48. CP-SAT is identical and `unconstrained_end_week` = the run end. A negative test (`test_i3_flags_…`) checks that the validator catches L moved to W48. **Good.**
+  - Every engine test also runs `validate_invariants` (I68 included).
+- **New QA tests (no feature code):**
+  - `backend/tests/scheduling/test_p63_qa_gate.py` (2), hosted-B timing H4 / I −4 / J −2 / K −1:
+    - (a) K In Progress → nothing passed; H / I / J are scheduled with duration > 0; H books `ch-gr`; greedy == CP-SAT.
+    - (b) L In Progress @33 → H, I, J and K are all passed at marker 33 (d = 0, no engineer / chamber / hold, not skipped). The project end comes from live rows only; greedy == CP-SAT.
+    - ruff check and format: clean.
+  - `frontend/src/surfaces/p63-gate-axe.test.tsx` (4): **all-impact** axe (the builder's test filters to serious only), covering:
+    - the passed marker in-year and at W57 (W5 '27) on a 78-week axis;
+    - the step row: left cell wide and narrow, status chip, and a live In Progress sibling;
+    - the pin cell: the "Passed" box, and a pinned passed step keeping its inputs;
+    - the legend with the passed entry, plus the project line drawing no segment for J / K and one for N.
+    - tsc and eslint: clean.
+- **Axe:** **0 violations** at every impact (critical 0 / serious 0 / moderate 0 / minor 0) on the passed marker, the legend entry, the step row and the pin cell. Unit-level axe-core in jsdom, with `color-contrast` and `region` off as in `@/test/axe`. The builder's serious-filter check in `gantt-passed-steps.p63.test.tsx` also passes.
+- **Observation (not a defect):** with the default 52-week scale, a marker at W57 draws nothing. This is the intended off-axis behaviour (T04 "nothing when the marker is off the axis"). The real Timeline passes its own horizon.
+- **Hygiene:**
+  - Every pytest run had `COVERAGE_FILE` redirected to the scratchpad or used `--no-cov`, and vitest coverage went to the scratchpad.
+  - The tracked `backend/.coverage` shows mtime 2026-11-26 01:25. At that time I was only running vitest, so another concurrent session wrote it, not these runs.
+  - No stash / reset / checkout, no index change, no commit.
+- **Verdict:** P63-T06 qa leg **PASS**. No failure is attributable to P63. IMPLEMENTATION_PLAN row left to the orchestrator.
+- **Correction (same entry, qa-inspector):** under "Tree stability", the backend run start is **2026-11-25 23:10 IST**, not 2025.
+
+## [2026-11-25] P63-T06 gate — combined result: PASS (orchestrator)
+- **qa-inspector: PASS.**
+  - Scheduling: 1044 passed, coverage 95.72%.
+  - Backend: 3207 passed; the 2 failures are the known ones (test_migrations up/down cycle; p20 gantt_step_row_contract pin fields). Coverage 96.92%.
+  - Golden files: no diff. Contract tests: 272 passed. Single alembic head p72a; the migration test passed.
+  - Frontend: tsc and eslint clean; vitest 2639 passed with the 1 known app.test failure; lines 91.04%.
+  - Axe: 0 violations at every severity.
+  - QA added `tests/scheduling/test_p63_qa_gate.py` (hosted-B parallel runs) and `frontend/src/surfaces/p63-gate-axe.test.tsx`.
+- **workflow-auditor: PASS.**
+  - Fresh hosted snapshot (v321, W48), after R01: within-year 103 → 117; 49 passed steps in 34 projects, matching an independent derivation.
+  - I1, I3, I12, I25, I68 and I9 reconciliation hold.
+  - R01 probe: H waits until W50.
+  - R63-6 semantics confirmed; p72a changes only 26-S0596-14 PDD-K.
+  - Advisories for OQ #126: 26-00386 Certification passed; 26-S0339 PoC (6 weeks) passed; three projects have Pr. Pr passed by TF-2 started in W48. Coffee finishes W24 '27, one week later.
+- **security-auditor: PASS** (0 Critical / High / Medium).
+  - S1 Low: p72a also re-derives the project's effort split. Folded into R63-7, since it matches a normal stage change (I26).
+  - S2 / S3 Info: p72a doesn't check frozen; migration audit rows have no actor.
+- **Hosted deploy:** p72a resets TF-2 on 26-S0596-14 (owner-approved). After deploy, press Recalculate.
+- Phase P63 CLOSED.
+
+## [2026-12-10] On-premise server requirements PDF for Frigoglass IT (orchestrator, docs only)
+- Owner asked for a short PDF for Frigoglass IT to create the VMs. Requirements only, nothing else.
+- Files: `docs/HANDOVER/RPD_Server_Requirements.pdf` (4 pages), rendered with headless Chrome from `docs/HANDOVER/server_requirements.html`.
+- Figures match the 4 Dec status PDF §2. Production VM: 8 vCPU / 16 GB / 200 GB SSD (minimum 4 / 8 / 100), Ubuntu 24.04, Docker 24+ with Compose v2. Optional UAT VM: 4 / 8 / 100.
+- Also covers: Postgres 17 in a container, or IT's own server (20 GB); nightly backup kept 30 days plus an IT VM snapshot and an off-server target; vault for the field key; Entra ID app registration and AD groups per role; internal DNS and CA certificate; inbound 443 only; outbound to the IdP and install sources; Groq optional; VPN/SSH access; a 12-item checklist.
+- No code change. No plan row affected.
+
+## [2026-12-10] Server requirements PDF cut to one page (orchestrator, docs only)
+- Owner: two VMs, one Production and one Development. Remove everything that isn't a requirement, including the checklist and the disk breakdown.
+- New sizing:
+  - Production VM: 4 vCPU / 16 GB / 100 GB SSD.
+  - Development VM: 4 vCPU / 8 GB / 50 GB SSD.
+  - Basis: the hosted database was about 240 MB before run pruning, and the solver container is capped at 4 GB.
+- Kept four tables: VMs (with a network row), Database, Backup, Login (Entra ID).
+- This entry supersedes the figures in the entry above.
+
+## [2026-12-10] P64-T01 — Super Admin adds a workflow step: ADR 0073, rules R64-1…R64-12, I69 (orchestrator)
+- **Owner request (2026-12-10):** a Super Admin can add a step to a workflow, "like in PDD".
+- **Owner's answers:**
+  - The step goes on the whole workflow.
+  - Existing projects get it at 0 weeks; new projects get the category weeks.
+  - No efficiency field.
+- **Separate request, not part of P64:** several leaders per project, by week-range handover with a "% of time devoted". The % share changes I1 (one leader, one step a week), which takes ~1.5 days. The owner wanted this in 2–3 hours, so they chose add-step first. Leaders by week range (one at a time, full time) come next.
+- **Docs written:**
+  - `docs/ADR/0073-super-admin-adds-a-workflow-step.md` (Accepted)
+  - DOMAIN_RULES "Added workflow steps": R64-1…R64-12 and I69
+  - OQ #127: removing an added step; import columns for added steps
+  - IMPLEMENTATION_PLAN P64
+- **Key decisions:**
+  - An added step's split weight is 0 and immutable, so the step is outside the effort split. Adding one never re-splits an existing project's figure.
+  - `sequence_order` shifts +1 for later steps (template and project copies). This is a Super Admin action at runtime, not a migration rewrite.
+  - Defaults for predecessors and successors keep every existing plan identical (I69).
+
+## [2026-12-10] Server requirements PDF: all requirements back, as tables (orchestrator, docs only)
+- Owner wanted every requirement kept, each one written as a table, with no date.
+- Seven tables: VMs (Production / Development), Database, Backup (now with the off-server copy and the key vault), Login (SSO), Network and certificate, Delivery-team access, Browsers.
+- No checklist and no disk breakdown. Sizing is the same as in the previous entry.
+
+## [2026-12-10] P65-T01 — Several leaders by week range: ADR 0074, R65-1…R65-10, I70 (orchestrator)
+- **Owner (2026-12-10):**
+  - Several leaders per project, controlled by the Super Admin.
+  - Handover by week range; no efficiency field.
+  - Leaders work 100% ("we assume he is giving 100% time"). Told the owner that a leader on two projects in the same weeks does their design steps one after the other (I1 unchanged).
+- **Time %:** stored and shown, not scheduled (OQ #128).
+- **Files:** `docs/ADR/0074-several-leaders-by-week-range.md`, DOMAIN_RULES "Several leaders by week range", OQ #128, IMPLEMENTATION_PLAN P65.
+- **Gate:** P64 and P65 share one gate.
+
+## [2026-12-10] P64-T02 — Engine: added workflow steps O–Z, no 14-step assumption, I69 golden (algorithm-engineer)
+- **Finding: the engine was already generic.** `build_workflows`, `analyse_project`, greedy, CP-SAT, invariants (I3 over the DAG, I5 counts `len(workflow.steps)`), `passed.py`, `template_timeline`, `whatif` and `plan_import` all key on the input templates / lead-time table and sort by `(sequence_order, step_id)`. No `[A-N]` regex, no `== 14` check and no letter arithmetic exists in `backend/scheduling`. Rules naming steps (lab hold J/L, passed groups, category C) live in data (`lab_hold_weeks`, lead rows), so they are untouched. A step of any kind with an id O–Z schedules by `kind`; at 0 weeks it is skipped at `max(pred end)` and never passed (R64-9, R64-10).
+- **Code changes (wording plus one field):**
+  - `types.py`: step-id / `sequence_order` comments (1..26, ADR 0073); seeded-table comments; the seed assert no longer hard-codes 14.
+  - `demand.py`, `plan_import.py`, `invariants.py` (I5 / I35 docstrings): "14 rows" → one row per workflow step (14..26).
+  - `_selftest.py`: the OEM-row check counts the OEM template rows instead of 14. `_selftest_invariants.py` / `_selftest_cp_sat.py` docstrings say "seeded" template.
+  - **New field** `demand.LiveStepRow.effort_weight_weeks: int | None = None`. `check_i26_effort_split` weights a step by `effort_weight_weeks ?? lead_weeks`. Default None keeps every caller and hash unchanged. Reason: see the effort-split finding below.
+- **Effort split, where it lives:** `scheduling/effort_split.py` (pure) is called only by services (`project_effort`, `whatif_import_register`) and by `demand.check_i26_effort_split`. The solver never splits; it gets `lead_weeks` / the merged override from the run-input builder. A weight-0 step is outside S′, so the split returns `effort_weeks = None` for it and never zeroes it.
+- **Backend finding (P64-T03 must handle):** `services/workflow_durations.run_input_lead_and_override` sets `lead = effort_weight_weeks` on every step of an own-effort kind (and `lead = 0` when `effort_weeks is None`). An added design / lab step with weight 0 on a project with a typed figure of that kind would therefore get `lead_weeks = 0` → skipped, violating R64-8. T03 must treat an added step like a `partialRoom` step there (`own_effort = False` → `lead = plan_weeks`, override None). `demand_load` must then pass `effort_weight_weeks=0` on its `LiveStepRow`, or I26 would give it a share. Other `[A-N]` spots outside the engine: `domain_constants._STEP_LETTERS` (seed only, fine), `schemas/whatif.py:57` and `schemas/whatif_import.py:49` patterns, `services/xlsx_writer.py:429-454` (`step_slot` / letter index), `services/register_export.py:217`, `services/plan_import_xlsx.py:432` (14 import columns, R64-11 keeps these), `seed/extract_client_2026.py:307`.
+- **Tests:** new `backend/tests/scheduling/test_p64_added_steps.py` (14 tests):
+  - (a) I69: a 10-project contended fixture (two A+ on one leader and one chamber, A / B / C, In Progress, overlap on F and wait on H, a P63 passed step, a 0.5 FTE leader, India, two OEM, frozen). It inserts 0-week PDD-O after E (design) and OEM-O after D (lab) with default precedence. Every pre-existing outcome is byte-identical after dropping O and un-shifting `sequence_order`, for greedy and for CP-SAT; `scheduling_order` and completion weeks are unchanged. O is skipped at the pred end and never passed. There is a greedy == CP-SAT full-row check on an uncontended project, plus a negative control (O at 1 week moves the plan).
+  - (b) Design O at 3 weeks books the leader, spans 3 weeks at FTE 1.0 and 6 at 0.5, and greedy == CP-SAT. O placed after N becomes the last step.
+  - (c) Elapsed O books nothing and delays successors. Lab O books a chamber that ticks it; without one, LEFT_OUT with `no_chamber_step_id = "PDD-O"` in both solvers; at 0 weeks it needs no chamber.
+  - A 26-step PDD (O..Z) schedules. I26 with `effort_weight_weeks=0` passes; without the field the same row is flagged.
+- **Verify:** `pytest tests/scheduling` 1058 passed (was 1044), scheduling coverage 96%. No existing golden or test was changed, and all pass. ruff check and format are clean on `scheduling/` and the new test. mypy: 0 errors in `demand.py`, `types.py`, `invariants.py`, `plan_import.py` and the new test. The `_selftest*` / `cp_sat.py` errors are pre-existing; `scheduling/` is mypy-excluded in pyproject. `COVERAGE_FILE` pointed at the scratchpad; the tracked `backend/.coverage` was not touched (mtime 26 Nov). No stash / reset / checkout / commit.
+- No R64 rule is invalidated. The IMPLEMENTATION_PLAN row is left to the orchestrator.
+
+## [2026-12-10] P64-T04 — frontend: Super Admin "Add step" dialog; steps O–Z render everywhere (ADR 0073, R64-1…R64-12) (frontend-builder; not committed)
+- **Read:** DOMAIN_RULES "Added workflow steps" R64-1…R64-12 / I69; ADR 0073; IMPLEMENTATION_PLAN P64; MEMORY P64-T01/T02. Built against the orchestrator's contract for `POST /workflow-settings/steps/{workflow_id}` (backend T03 not yet in the tree when this ran).
+- **Contract types** (`surfaces/workflow-settings/api/types.ts`): `WorkflowStepSetting.added: boolean` (required, so the backend `test_openapi_frontend_contract[WorkflowStepSetting]` "exact" check matches once T03 adds it); `StepCreateRequest`, `StepCreateResponse`, `STEP_CREATE_CODES`. Fetcher `createStep` (`api/workflow-settings-api.ts`), hook `useCreateStep` (`hooks/use-workflow-settings.ts`: sets the returned settings, `invalidateTemplateQueries`, category timelines, B-equivalent, `workflow-template`, gantt / capacity / projects / dashboard / chambers). The settings fixture gets `added: false`.
+- **Dialog** `components/add-step-dialog.tsx` + pure `lib/add-step.ts`:
+  - Fields: name (1..200), optional code (uppercased), kind, "Place after" (defaults to the last step), predecessors / successors as checkbox lists (defaults: `[after]` / every step whose `predecessor_ids` include `after`, re-seeded when "after" changes), weeks per category of the workflow (rank order, default 0), room weeks per category for lab only (empty = Full → null).
+  - Help text and the I69 warning exactly as specified; the warning shows when either list differs from its default. A step ticked in both lists is flagged and blocks the save. Blank name / weeks outside 0..104 / room weeks outside 0..weeks are flagged in the browser; every other rule is the server's.
+  - Body: default precedence is sent as `null` (server default), non-default in display order; `lab_hold_weeks_by_category` only when kind = lab.
+  - Success: toast "Step <name> added to <n> projects" (singular for 1; local `StepAddedToast`, role=status, 6 s, Escape / close).
+- **Gate (ADR 0058 pattern):** `StepsTab` shows "Add step" only when `useIsSuperAdmin()` AND `workflow_settings.write`; Admin never sees it. The editor is re-keyed on the step-id list so a new step re-seeds the drafts. Added steps carry an "Added" badge in the steps list.
+- **Error copy** (`lib/api/error-messages.ts`): STEP_LIMIT, DUPLICATE_STEP_NAME, BAD_CODE, UNKNOWN_CATEGORY, BAD_WEEKS, LAB_HOLD_NOT_LAB, LAB_HOLD_RANGE added (CYCLE / SELF_REFERENCE / BAD_PREDECESSOR existed); BAD_STEP_SET no longer says "14". The template editor keeps its own LAB_HOLD_* copy (`template-copy.ts` checks the code first).
+- **No 14-step / `[A-N]` assumption left in rendering:**
+  - `gantt/lib/step-colors.ts`: any code outside A..N takes **slot 0**, a neutral slate (`--step-0` 215 16% 47% / ink white; dark 215 20% 65% / ink slate-900, in `styles/tokens.css`) and shows its own letter (`StepColor.letter` is now `string`). The old "fall back to the sequence slot" (which would have given PDD-O the colour of F) is gone. `compareStepCodes` for the load strip's `by_step` (no served order there): workflow, A..N by slot, then added steps by letter.
+  - Legend and step-count chips list the SERVED steps in `sequence_order` (`gantt/lib/served-steps.ts`; GanttPage passes an `order` map to the chips). `STEP_LETTERS` stays only as the palette's slot list.
+  - `use-gantt-url-filters`: `^(PDD|OEM)-[A-Z]$`.
+  - What-if import `remapStepId(id, wf, known)`: a letter the other workflow does not have maps to null (stage) / is dropped (weeks) instead of inventing an id.
+  - Copy: GanttPage / gantt-rows / steps-tab comments no longer say "14 steps".
+  - Already data-driven (checked, unchanged): `gantt-rows`, `gantt-project-line`, `gantt-step-row`, lead-times tab, category timeline, B-equivalent panel, Effort & Timeline Planning matrix, DAG diagram, predecessor picker, Register step cells / bulk edit, Workspace stage rows, What-if step-drag / results Gantt. The Excel import format copy keeps "PDD-A…PDD-N" (R64-11: 14 import columns).
+- **Tests:**
+  - `workflow-settings/components/add-step-dialog.test.tsx` (28): SA sees the button; Admin and read-only SA do not; "Added" tag + sequence order; defaults (after = last, preds/succs, 0 weeks, no room column for design, room column for lab); "Place after" re-seeds; non-default warning on/off; overlap blocks the save; request body (null precedence, weeks, no lab hold on design); toast; blank name; error copy for DUPLICATE_STEP_NAME / STEP_LIMIT / CYCLE / SUPER_ADMIN_ONLY; axe on the dialog (default, and lab + warning); every `STEP_CREATE_CODES` maps to plain text; builder with non-default precedence and lab room weeks.
+  - `gantt/components/gantt-added-steps.p64.test.tsx` (9): PDD-O fallback colour / letter, step bar slot 0 + hatch def, project line order + letter "O", 15 expanded rows, legend order / slot / name + axe, chips order with and without a served order, code sort, URL filter keeps `step=PDD-O` / `OEM-Z` (with and without facets).
+  - `gantt/lib/step-colors.test.ts`: the fallback test now asserts slot 0; new slot-0 checks in both themes (neutral, distinct from slots 1..14, ink ≥ 4.5:1, 18 % elapsed tint keeps `--color-text` ≥ 4.5:1, ≥ 3:1 vs surface).
+- **Verify:** `npx tsc -b` clean; eslint clean on every touched file; vitest gantt + workflow-settings + whatif + projects + lib/api: 91 files, 921 passed (coverage to the scratchpad, not the repo); full vitest 2693 passed, 1 failed = the known `app.test` "navigates to the Project Execution Timeline" timeout. No stash / reset / checkout / commit. The working tree also has parallel P65 edits (leaders) in `error-messages.ts` and elsewhere; not touched.
+- **Contract questions for T03:** (1) does `POST` return `X-Schedule-Stale-Count`? The dialog does not read it (the toast uses `projects_updated`); (2) the 422 code for "a successor is also a predecessor" (R64-5) — the UI blocks it before sending, so any of the listed codes is fine; (3) `added` must be a required bool on every step of `GET /workflow-settings`.
+- IMPLEMENTATION_PLAN not edited (orchestrator marks T04). **Gate:** P64-T05.
+
+## [2026-12-10] P65-T04 — frontend: Leaders section (several leaders by week range), single-leader lock, Gantt tooltip segments (frontend-builder; not committed)
+- **Read:** DOMAIN_RULES "Several leaders by week range" R65-1…R65-10 / I70; ADR 0074; IMPLEMENTATION_PLAN P65; MEMORY P65-T01, P64-T01/T04, P63-T04.
+- **API (contract from the orchestrator, backend P65-T03 in parallel):** new `lib/api/project-leaders.ts` — `ProjectLeaderRow` / `ProjectLeadersResponse` / `ProjectLeadersPutRequest`, `fetchProjectLeaders`, `putProjectLeaders`, `useProjectLeaders` (key `queryKeys.projectLeaders(id)` = `['projects','detail',id,'leaders']`, so every `['projects']` invalidation refetches it; `retry: false`), `useLeaderScheduleLock(id)` (locked only when the served list has rows; loading / failed = not locked, the server's 422 still applies), `LEADER_SCHEDULE_LOCK_HINT` "Set by the leader schedule", `leadersSectionHref(id)` = `/projects/{id}#leaders`. The PUT is NOT in the `defer_recalc` list (its body is `extra="forbid"`; it only marks stale).
+- **Validation mirror:** new `lib/leader-schedule.ts` — draft rows, `validateLeaderRows` (LEADER_UNKNOWN no leader, LEADER_INACTIVE from served `engineer_active=false`, LEADER_BAD_RANGE from/to/% 1–100 whole, LEADER_RANGES_OVERLAP and LEADER_OPEN_NOT_LAST judged in From-week order like the server, LEADER_TOO_MANY > 8), `addLeaderRow` (previous open row closes, new row starts the week after a known end, 100 %, open), `toWriteRows` (sorted by From week, open → `to_week: null`).
+- **Leaders section** (`project-workspace/components/leaders-section.tsx`, copy + conflict formatter in `project-workspace/lib/leaders-copy.ts`), on the Workspace left column between Details and Progress, anchor `#leaders`:
+  - Help text verbatim from the task. Read table: Leader (+ Inactive tag, "Current" on `current_leader_engineer_id`), From / To (`WeekText`, year shown), "Open", % of time. Non-SA: read-only + "Only a Super Admin can change the leaders."
+  - No rows: "One leader: <workspace leader name | No leader>"; SA gets "Add a leader schedule" (one row: current leader, served current week, open, 100 %).
+  - SA edit: per-row leader select (hub's active engineers via `useEngineerOptions` + served names not in the list), `WeekYearInput` From / To (P62-F1 year select; visible label sr-only in the table), "Open-ended" checkbox only on the last row (or a row already open, so it can be cleared), % input, Remove; "Add leader" disabled at 8. Errors shown after the first Save, per field (`aria-invalid` + `aria-describedby`). An empty list may be saved (back to one leader).
+  - Save: PUT whole list with `base_version` = version the edit opened with. 409 `EDIT_CONFLICT` → shared `useEditConflict` dialog; "Keep mine" resends with the stored version (a `version`/`base_version` conflict's `current_value`, else a fresh GET); "Use theirs" refetches and closes the editor; closed = message, editor stays. Other errors → `apiErrorMessage`. Success: `setQueryData` + invalidate workspace, `invalidateProjectWriteReaders` (projects, dashboard, gantt, boards, matrix), plan freshness; inline `role="status"` "Leaders saved, press Recalculate to update the plan." (the codebase has no global toast). `useEditSession(editing)`.
+- **Single-leader lock (R65-1):** registration `ProjectForm` (edit mode, own picker only) disables the Leader select with "Set by the leader schedule. See the leaders" (link to `#leaders`); register popup (`RegisterPopupSection` new prop `leaderSchedule`, computed in `registration-drawer.tsx` EditBody) same; register row: new `projects/components/register-leader-cell.tsx` `RegisterLeaderSelect` (queries only rows in edit that the virtualizer renders) → `LeaderSelect` new prop `lockedReason` (disabled + title) + visible hint. The one-line change in `projects-table.tsx` is the leader column only. Bulk edit bar and the deactivation popup rely on the server's 422.
+- **Errors:** `API_ERROR_MESSAGES` + LEADER_SCHEDULE_SET / _RANGES_OVERLAP / _OPEN_NOT_LAST / _BAD_RANGE / _INACTIVE / _UNKNOWN / _TOO_MANY; register-edits `ROW_ERROR_COPY.LEADER_SCHEDULE_SET`; `popup-errors` places LEADER_SCHEDULE_SET / LEADER_INACTIVE on the popup Leader field; conflict field labels `leaders` / `leader_schedule` → "Leader schedule".
+- **Gantt:** `GanttStepRow.leader_segments: GanttLeaderSegment[] | null` (+ `GanttLeaderSegment {engineer_id, engineer_name, from_week, to_week}`), `P40_GANTT_STEP_PIN_DEFAULTS.leader_segments = null`. Tooltip only: `lib/step-row-text.ts` `leaderSegmentsPhrase` → "Leader: Anna (W10–W14), Ben (W15–W18)" appended to `stepBarTitle` (same week formatter; a one-week segment names its week once). step-colors / legend / filters / gantt-rows untouched (P64-T04's files).
+- **Tests:** `lib/leader-schedule.test.ts` (9), `project-workspace/components/leaders-section.test.tsx` (11: read + Current + Inactive, Admin read-only, empty state SA vs Admin, validation blocks the PUT + sorted body + base_version + invalidations, Open only on the last row, add-schedule defaults, empty list, 422 mapping, 409 Keep mine / Use theirs, 403 SUPER_ADMIN_ONLY, axe read + edit), `projects/components/leader-schedule-lock.p65.test.tsx` (7: form / row / popup lock + axe, error mapping, row text + popup target), `gantt/lib/step-row-text.p65.test.ts` (3).
+- **Verify:** `npx tsc -b` clean; eslint clean on every touched file (only pre-existing `projects-table` virtualizer warning); vitest project-workspace + projects + registration + gantt + lib + components/shared + p62/p63 axe: 120 files, 1075 passed (coverage to the scratchpad). No stash / reset / checkout / commit.
+- **Contract notes for T03:** (1) backend `GanttStepRow` must add `leader_segments` (required, nullable) or `test_openapi_frontend_contract[GanttStepRow]` (exact mirror) fails; segment shape `{engineer_id, engineer_name, from_week, to_week}`. (2) 409 body: the frontend reads `conflicts[]`; a `field: "version"` (or `base_version`) with `current_value` = the stored version is used for "Keep mine", otherwise it re-GETs; a `field: "leaders"` whose `current_value` is the stored row list is shown readably. (3) No served "has a leader schedule" flag on `ProjectRead` / `ProjectFilterRow`, so the lock reads `GET /leaders` per project (edit forms, rows in edit). A boolean on those rows would avoid the per-row GET; adding it means updating both mirrors.
+- IMPLEMENTATION_PLAN not edited (orchestrator marks T04). **Gate:** P65-T05 (joint with P64-T05).
+- **P65-T04 addendum (full suite):** full vitest 2714 passed, 1 failed = the known `app.test` "navigates to the Project Execution Timeline" timeout (same as P63-T04 / P64-T04).
+
+## [2026-12-10] P65-T02 — Engine: several leaders by week range, per-week booking, I70 (algorithm-engineer)
+- **Types (`scheduling/types.py`):**
+  - `LeaderSpan(engineer_id: str, from_week: int, to_week: int | None)`, a frozen dataclass.
+  - `ProjectInput.leader_schedule: tuple[LeaderSpan, ...] = ()` (last field).
+  - `StepSchedule.leader_segments: tuple[tuple[str, int, int], ...] | None = None` and `StepSchedule.no_leader: bool = False` (last two fields).
+  - **Extra field, not in the brief:** `EngineerInput.inactive_weeks: tuple[tuple[int, int | None], ...] = ()`. These are absolute inclusive weeks in which the engineer does not supply (a deactivation in week d → `(d+1, r or None)`). R65-5 "supplies at w" needs an engine input, and the scheduler had none. It is read only for projects with a schedule.
+  - Every new field is omitted from the canonical input / output forms at its default. The pre-P37 input digest and the output digest in `test_p37_current_week` are unchanged, and no golden changed.
+- **New module `scheduling/leaders.py`:**
+  - `validate_leader_schedule`: R65-2 shape; `ValueError` from `validate_schedulable_project`.
+  - `LeaderTimeline`:
+    - `leader_at(w)`: the covering row's engineer, if it is in the input.
+    - `supply(w)`: `Fraction(str(fte))`, or None when the leader is inactive or FTE ≤ 0.
+    - `covers_from`.
+    - `row_fields(start, end)`: `(leader(start), segments or None)`.
+    - `first_fit`: the R65-5 search. On a failing week f it retries at f+1, which gives the same result as trying s+1.
+    - `fixed_end`: the tail end.
+  - `without_leader_schedules` (R65-10).
+- **Greedy:**
+  - `resolve_leader`:
+    - No schedule: unchanged.
+    - With a schedule: the current leader if it is a resolving schedule engineer, else the first resolving one. None → `no_leader` with no rows.
+  - `project_cat_not_allowed` is True if any resolving schedule leader is ineligible.
+  - **Searched design:** the step is placed by `first_fit` against engineer calendars, with exact decimals and a contiguous span. With one leader it is exactly `ceil(d/fte)`, verified equal to the single-leader run.
+  - **Frozen design:** `leader(w)` is booked per week; a gap week books nobody and sets `no_leader=True` on the row.
+  - **Done / pin / In Progress tail:** `_book_anchored(..., timeline=...)` books `leader(w)` per week. The tail end comes from `fixed_end`. If no row covers the tail, the project is LEFT_OUT with `no_leader`.
+  - **LEFT_OUT reasons:** `no_leader` when no row covers a week from the next start on; otherwise `beyond_horizon`.
+  - **R65-6:** `workflow.leader_fte_of` returns None for a schedule project (no plan stretch), unless every resolving leader has FTE ≤ 0. In that case the plan gives the ADR 0032 data_error, with the message "every leader of the leader schedule has FTE <= 0".
+  - `unconstrained_end_week(plan, cw, timeline=None)` is schedule-aware: it uses `first_fit` blocked only by the project's own design windows, and `fixed_end` for tails.
+- **CP-SAT (documented path, chosen):** `_needs_greedy` returns True for any project with a schedule. Such a project is walked with the shared greedy code before the model, like a Blocked hold, and is never a model variable. Greedy == CP-SAT on every P65 golden. Divergence is possible only when a higher-priority modelled project competes for the same engineer-weeks: CP-SAT walks scheduled projects first. This is recorded as an implementation note in ADR 0074.
+- **Invariants:**
+  - `_Ctx.timelines` and `_Ctx.engineer_weeks` (effective weeks split by segment). I1 now reads segments.
+  - `effective_weeks` of a scheduled design tail starts at its tail start (`_row_tail_start`).
+  - I21 for scheduled design rows is `_scheduled_span_error`: per-week usability, Σ FTE first reaching d at the end, and the tail = `fixed_end`.
+  - The I45 pin-leader check uses `leader(start)`; I16 passes the timeline.
+  - **New I70 (`_check_i70_leader_per_week`):** on each booking design row of a schedule project, `(engineer_id, segments) == row_fields(start, end)`, and `no_leader` ⟺ an occupied week is uncovered. Every other row carries no segments and `no_leader` False.
+  - `_selftest_invariants.py` gets an I70 case in both directions.
+- **Elsewhere:**
+  - `delivery.tail_flags` counts each segment's leader.
+  - `WhatIfBaseline.__post_init__` and `monte_carlo.forecast_delivery` strip schedules (R65-10). Plan import goes through `WhatIfBaseline`.
+  - Demand (`scheduling/demand.py`) aggregates by capacity hub, not by engineer, so R65-10 needs no engine change. The current-leader attribution is the backend's.
+- **Tests:**
+  - New `backend/tests/scheduling/test_p65_leader_schedule.py` (27 tests). Every golden also runs `validate_invariants` and asserts greedy == CP-SAT on all outcomes.
+    - Goldens: handover mid-step (A at 1.0 for 31–32, then B at 0.5 → A 31–36); gap between rows (waits for the next row, 36–39); a short step before a gap, then the next leader; an open last row; a closed schedule running out (LEFT_OUT `no_leader`); two projects sharing a leader (serialised: 31–36 / 37–42); a shared leader with a handover to a free engineer; a leader deactivated 33–34 (35–38) and for good (beyond_horizon); a frozen project with a gap week (`no_leader` row, segments eng-a 20–21 / eng-c 23); an In Progress tail across a handover; a tail with no cover; a Done step plus a pin across a handover.
+    - Errors: data_error when every leader's FTE is 0, `no_leader` for an unknown engineer, 5 malformed schedules.
+    - I70 / I1 negative cases, What-if / MC ignore schedules, the CP-SAT pre-model path plus I60.
+  - Field-order and canonical tests updated for the new fields: `test_p33_gaps`, `test_p36_band_rank`, `test_p37_current_week` (pop the new fields, digest unchanged), `test_p40_step_pins`.
+- **Verify:**
+  - `pytest tests/scheduling`: 1085 passed. Coverage: leaders 95%, greedy 96%, invariants 93%.
+  - `scheduling._selftest_invariants`: all checks pass.
+  - Engine-consuming backend tests (p58 / p15 / p43 / p14): 66 passed.
+  - ruff check and format: clean.
+  - mypy is clean on leaders / greedy / workflow / types / invariants / delivery / whatif / monte_carlo; the cp_sat ortools stub errors (38) are pre-existing.
+  - `COVERAGE_FILE` was in the scratchpad. No stash / reset / commit.
+- **For P65-T03 (backend):**
+  - Build `leader_schedule` and `inactive_weeks` into the run input.
+  - Persist `leader_segments` from tuples `(eid, a, b)`.
+  - Count the per-engineer load / capacity per segment.
+  - The CP-SAT ordering caveat above.
+
+## [2026-12-10] P64-T03 — backend: Super Admin adds a workflow step (ADR 0073 R64-1…R64-8, I69), migration p73a (backend-builder; not committed)
+- **Migration `p73a_added_steps`** (down_revision p72a):
+  - CHECK `ck_workflow_step_templates_sequence_order_range` goes from 1..14 to 1..26. No other table had a 14-CHECK: project steps and run rows only have UNIQUEs.
+  - The `workflow_lead_times_effort_weight()` trigger body now allows the ADR 0070 revive (0 → weeks) only on `-[A-N]` steps. An added step's weight 0 is immutable at the DB level (R64-6).
+  - No business row is written. Downgrade restores the p70a body and the 1..14 CHECK. Postgres refuses the downgrade while a step sits at 15..26.
+  - **Head fix:** `p74a_project_leaders` (P65, written in parallel) also followed p72a, so the chain had two heads. Its own docstring said to re-point one of them once p73a landed, so its `down_revision` now points to p73a (one line plus that note). The chain is p72a → p73a → p74a, with one head.
+- **`POST /workflow-settings/steps/{workflow_id}`** (`api/routers/workflow_settings.py`, logic in the new `services/workflow_step_add.py`):
+  - Super Admin only (`require_roles(SUPER_ADMIN)`, ADR 0058 style). 201 `AddStepResponse {step_id, projects_updated, settings}`, plus `X-Schedule-Stale-Count`. 404 for an unknown workflow.
+  - Schemas: `AddStepRequest` (strict, `kind` a Literal) and `AddStepResponse`. `WorkflowStepSetting.added: bool` is required.
+  - **Lock order:** band-rank lock, then the workflow row `FOR UPDATE`, then the workflow's categories `FOR NO KEY UPDATE` (the apply's lock, so a registration or category change waits and then copies the new template), then template rows `FOR UPDATE` in id order, then the workflow's projects `FOR UPDATE` in id order (`lock_projects`).
+  - **PUT /steps changed:** it now also takes the band-rank lock and the workflow row lock, and always locks its template rows (before, only when `base` was sent). A save built before a step was added now gets `BAD_STEP_SET` instead of silently dropping the new successor link.
+  - **422 order:** STEP_LIMIT, DUPLICATE_STEP_NAME (case-insensitive, trimmed), BAD_CODE, BAD_PREDECESSOR, SELF_REFERENCE, CYCLE, UNKNOWN_CATEGORY, BAD_WEEKS, LAB_HOLD_NOT_LAB, LAB_HOLD_RANGE.
+    - BAD_PREDECESSOR also covers an unknown `insert_after_step_id`, an unknown or cross-workflow successor, a repeated id, and an empty predecessor list.
+    - A successor that is also a predecessor is CYCLE. Any other cycle comes from `build_workflows`.
+  - **Sequence shift:** the CHECK forbids negative values, so there is no two-pass shift through negatives. Instead, one UPDATE per order value from the highest down (k → k+1), for the template rows and for every project's copies. Each move lands on a slot the previous one emptied.
+  - **Writes:** lead-time rows for every category of the workflow (weeks, gap 0, weight 0, room weeks only on lab), successors gain the new id, and a 0-week copy for every project of the workflow in any status (projects = those carrying the workflow's step rows).
+  - Schedulable projects are marked stale. No run is dispatched. One `workflow_step.add` audit row (entity Workflow/{id}) with no financial fields. `template_version` is not bumped.
+- **R64-8, added step outside the effort split:**
+  - New `dc.is_added_step_id` (letters O–Z) and `services.workflow_durations.step_follows_own_effort`. `live_step_effective_weeks`, `live_step_skipped`, `display_duration_weeks` and `run_input_lead_and_override` take `step_id=`. On an added step, own effort is false, so `eff = plan_weeks`, the run input has `lead = plan_weeks` and no override, and a figure never zeroes it. `own_effort_kinds` ignores added steps.
+  - Callers updated: the workspace row helpers, the stage display, passed_steps, ask_agent, demand_load, schedule_persistence, the Gantt `own_effort` field, and template_apply (the length reaches the copy on an own-figure project).
+  - `demand_load` sends `LiveStepRow.effort_weight_weeks=0` on an added step (the algorithm-engineer's field), so I26 is clean.
+  - The ADR 0070 revive skips added steps (`revived_weights`, `effort_weight_sync._revive_rows`). OR-5's re-copy on a lost figure skips them. In the what-if register split, added steps are not members.
+  - Registration, a category change and an apply already iterate the templates, so they copy the category weeks (tested).
+- **`[A-N]` → `[A-Z]`:**
+  - `schemas/whatif.py` and `whatif_import.py`: patterns, max 26.
+  - `register_export._STEP_LEAD`.
+  - `xlsx_writer`: an O–Z letter is kept; its fallback colour is `ADDED_STEP_HEX` 94A3B8 with dark ink.
+  - Limits: step_exclusions max 26, `MAX_STEPS_PER_ENTRY` 26, `predecessor_ids` max 26.
+  - The whatif_import message no longer says "14".
+  - `domain_constants` gains `STEP_ID_LETTERS`, `SEEDED_STEP_LETTERS`, `MAX_STEPS_PER_WORKFLOW` and `STEP_ID_PATTERN`. `STEPS_PER_WORKFLOW` stays 14: the Excel import keeps its 14 columns (R64-11), and `plan_import_xlsx` is untouched. Its step_weeks come from the app's steps, so an added step gets the app or file weeks (0 when the file has no column).
+- **Tests:**
+  - New `tests/test_p64_added_steps_backend.py` (30): happy path (defaults, shift, copies, R64-7 nothing-else-written, stale, audit, second add → PDD-P with lab weeks and hold), every 422, STEP_LIMIT after Z (26 steps), 404/403/schema 422, PUT accepting the new set, I69 (3 default adds: identical input and greedy schedule for every pre-existing step, I26 clean), R64-8 (typed figure + added design step at 3: A–N split unchanged, eff 3, run lead 3, greedy duration 3), category change and apply copy the weeks while the weight stays 0, and the DB refusing a revive.
+  - New `tests/test_p64_migration.py`: up/down/up in its own container.
+  - Contract: `StepCreateRequest`↔`AddStepRequest` and `StepCreateResponse`↔`AddStepResponse` are exact rows, and `test_add_step_request_shape_p64` is new. No pending entries are needed: T04 already mirrors `added`.
+  - Adjusted: `test_workflow_settings_api` (`added`) and `test_p35_t05` (27 exclusions for the max-length 422).
+- **Verify:**
+  - Targeted regression (58 files): 942 passed. 4 failures: 2 fixed by me (tracking fake row, p35 limit). 2 are not P64: `test_p20::test_gantt_step_row_contract` already fails at HEAD (`pin_lapsed` / `pin_clearable` missing from its list), and `test_p33::test_builder…byte_identical` breaks on P65's new `ProjectInput.leader_schedule`.
+  - `test_openapi_frontend_contract`: my rows pass. The 2 failures are P65's (`leader_segments` pending entry, `GanttLeaderSegment`).
+  - ruff is clean on the app code I touched (the E501 at `whatif_import.py:354` is pre-existing). mypy is clean on all touched app modules. Coverage went to the scratchpad, not `backend/.coverage`.
+- IMPLEMENTATION_PLAN not edited (orchestrator marks T03). No stash / reset / checkout / commit. **Gate:** P64-T05.
+
+## [2026-12-10] P65-T03 — backend: several leaders by week range, parts 1 + 2 (ADR 0074 R65-1…R65-10, I70), migration p74a (backend-builder; not committed)
+- **Migration `p74a_project_leaders`** (additive, no data changes). I wrote it on `p72a`; P64-T03 re-pointed it to `p73a_added_steps`. The chain is p72a → p73a → p74a, single head.
+  - Table `project_leaders`: id, project_id (FK, ON DELETE CASCADE for the admin reseed), engineer_id (FK), from_week / to_week (smallint, to NULL = open), time_pct (smallint, default 100), timestamps.
+  - CHECKs `ck_project_leaders_time_pct_range` (1..100) and `ck_project_leaders_week_range` (from ≤ to). Index `ix_project_leaders_project_id`.
+  - Run rows: `schedule_run_project_steps.leader_segments` JSONB NULL (model `JSONB(none_as_null=True)`, so "no segments" is SQL NULL, never JSON null) and `no_leader` bool NOT NULL default false (R65-9, the engine's `StepSchedule.no_leader`).
+  - Downgrade drops both columns and the table. Up / down / up tested in its own container.
+  - Lesson: inside `op.create_table`, give a CheckConstraint its short name (`time_pct_range`). The naming convention adds the `ck_<table>_` prefix itself; a full name gets doubled.
+- **Model:** `models/project_leader.py` (`ProjectLeader`). `Project.has_leader_schedule` is a correlated EXISTS `column_property`. It is mapped below the class in `models/project.py` (it needs `Project.id`), loads with every Project row, and is typed under `TYPE_CHECKING`.
+- **Endpoints** (`api/routers/project_leaders.py`, contract for P65-T04):
+  - `GET /projects/{id}/leaders`: Workspace READ, scoped like the Workspace (`get_scoped_project_or_404`, grant fallback, 404 out of scope). Returns `{project_id, current_leader_engineer_id, version, rows: [{engineer_id, engineer_name, engineer_active, from_week, to_week, time_pct}]}`, rows by from_week.
+  - `PUT /projects/{id}/leaders`: Registration WRITE, then `ensure_super_admin` (Admin gets 403 `SUPER_ADMIN_ONLY`). Body `{base_version: str | null, rows: [{engineer_id, from_week, to_week, time_pct = 100}]}`, strict, extra keys forbidden.
+  - PUT order: shape 422s (`LEADER_TOO_MANY` over 8 → `LEADER_BAD_RANGE` for weeks outside 1..5200, to < from, or pct outside 1..100 → `LEADER_OPEN_NOT_LAST` → `LEADER_RANGES_OVERLAP`, against the running max end, not just the previous row) → locks → scope re-check on the re-read row → 409 → `LEADER_UNKNOWN` / `LEADER_INACTIVE` → writes. Each 422 `detail` entry has loc `["body","rows",i,field]` (i = the request index). The server sorts the rows.
+  - Locks (R38-5 order, like the leader PATCH with `base`): the named engineers plus the stored current leader `FOR SHARE`, then the project `FOR UPDATE`. No band-rank lock (no rank is written).
+  - **409 `EDIT_CONFLICT`** in the project PATCH's shape, with two conflicts:
+    - `{field: "leaders", your_value: requested rows, current_value: stored rows}`, each row `{engineer_id, from_week, to_week, time_pct}` sorted by from_week;
+    - `{field: "version", your_value: base_version, current_value: <stored version>}`.
+    - Not raised when the request equals the stored rows. `base_version: null` means no check.
+  - `version` is a hash of the stored rows' ids and values. It changes on every write that stores rows. Empty → empty keeps the empty token (there is nowhere to store a counter without touching `projects`).
+  - On success, for a non-empty list: `leader_engineer_id` is set per R65-3 (covering → next to start → last) at `clock.week`, and `leader_is_provisional = false`. An empty list removes the schedule and keeps the current leader.
+  - One `project_leader_history` row when the current leader changed. The cause is `project_update`: the p38a CHECK lists the causes and I kept the migration additive.
+  - Audit `project.leaders`, before / after `{leaders, leader_engineer_id, leader_is_provisional[, schedule_stale]}`. No financial fields.
+  - `schedule_stale` is set on a schedulable project only when the leader weeks (engineer / from / to) or the current leader changed. A `time_pct`-only change is not stale (R65-7).
+  - Inactive engineers, as R38-4: a row stored unchanged (same engineer, from, to) may keep an engineer deactivated since then. A new or changed row may not. The R65-3 current leader must be active on an open project, else 422 `LEADER_INACTIVE` (I42).
+- **R65-1 guard:** 422 `LEADER_SCHEDULE_SET` when a write **changes** `leader_engineer_id` on a project with rows. Re-sending the stored leader passes.
+  - PATCH and register batch: `stage_project_update`, after `check_leader_write`. It locks the project `FOR UPDATE` before checking, so a concurrent PUT cannot slip in.
+  - Deactivation: a row error with `row_index` for a scheduled project in the reassignments, i.e. one whose *current* leader is being deactivated. The Super Admin must edit that schedule first.
+  - **Deactivation stays allowed** for an engineer who is only in other rows of a schedule. Their weeks stop supplying (R65-5).
+- **New served fields:**
+  - `ProjectRead` / `ProjectListItem` / `WorkspaceProject` / `ProjectFilterRow`: `has_leader_schedule: bool` (required). Listed in `_PENDING_FRONTEND_FIELDS` until the frontend mirrors it.
+  - `GanttStepRow`: `leader_segments: [{engineer_id, engineer_name, from_week, to_week}] | null` (required) and `no_leader: bool` (required; pending frontend).
+  - Contract rows: `GanttLeaderSegment` is an exact mirror. The `leader_segments` pending entry was removed (the frontend has it).
+  - Gantt CSV/XLSX gets a `leader_segments` column ("Leaders by week": `Name (week label – week label); …`).
+- **Part 2, engine input** (`build_schedule_input_from_db`):
+  - `ProjectInput.leader_schedule` = sorted `LeaderSpan`s from `project_leaders`; `()` without rows.
+  - `EngineerInput.inactive_weeks` is filled only for engineers named in some schedule: each stored period becomes `(abs(d)+1, abs(r) | None)`, and an empty range is dropped. Everyone else keeps `()`, so their hashed input is unchanged.
+  - **Inactive engineers stay out of the input (I43).** A row of a deactivated engineer therefore has no usable leader in any week, past fixed weeks included (they book nobody and flag `no_leader`). This keeps the What-if / plan-import pools free of inactive engineers.
+- **Part 2, persistence:**
+  - `leader_segments` is stored as JSON dicts and `no_leader` as-is.
+  - `run_step_span_fte` and `workspace.row_span_fte` return None for a segmented row (one FTE per segment).
+- **R65-8: readers of run-row `assigned_engineer_id`**, via the new `services/run_row_leaders.py` (`row_engineer_spans`, `row_weeks_by_engineer`, `split_weekly`, `split_effort_evenly`, and the SQL `books_engineer_filter` = assignee OR JSONB `@>` segment). Changed:
+  - `/capacity/utilization-matrix` busy weeks: per segment.
+  - `/capacity/engineer-utilization`: cells per week's leader; total = the leader's share of the row's effort.
+  - `/planning/resource-load`: engineer load is split by segment weeks (even spread); the `engineer_id` filter matches segment leaders.
+  - `engineer_status._remaining_design_load` (deactivation preview) and `active_run_books_after` (R38-5 (b)).
+  - `delivery_serving.run_leader_tails`: tail = the last week of each segment.
+  - Own-assignment scope: `run_changes`, `project_access`, `workspace.get_scoped_project_or_404`, Gantt engineer self-scope, `checkin` scope.
+  - `tracking.due_stages_for` assignees, the `checkins` router write check, and `priority_preview` `_own` (engine output segments).
+  - Unchanged: Gantt `assigned_engineer_name` (leader at start; segments carry the rest), the Workspace stage `assigned_engineer_name` (start leader), `ask_agent` (a None check only), `whatif_export` (What-if ignores schedules, R65-10).
+  - Approximation: a segmented row's weekly effort is still the `run_step_effort` even spread, not FTE-weighted per segment.
+- **R65-10:** demand (`demand_load` / `scheduling.demand`) is per hub with no engineer attribution, so no change.
+- **Tests:**
+  - `tests/test_p65_project_leaders.py` (33): GET/PUT, every error code, 403 Admin / PM / Engineer, R65-3 covering / next / last, history, audit, stale, the guard on PATCH / register batch / deactivation, `has_leader_schedule` served, OpenAPI required fields, Gantt segments, migration up/down/up.
+  - `tests/test_p65_leader_runs.py` (5): input schedule + inactive weeks; end-to-end handover (segments persisted, Gantt names, utilisation / matrix / resource load split, totals = the project's effort); byte-identical rows for a project without a schedule; a deactivated leader mid-row books nobody.
+  - Adjusted: `test_p20` field list (+`leader_segments`, `no_leader`), the contract test (pending entries + `GanttLeaderSegment` row), `test_p33…byte_identical` (pops the empty `leader_schedule` / `inactive_weeks`, as for `step_pins`).
+- **Verify:**
+  - Full backend suite: 4362 passed, 5 failed, none from P65:
+    - `test_migrations` up/down/up/down: `EXPECTED_TABLE_COUNT = 38` was already stale at HEAD; it was 44 before p74a.
+    - `test_p20::test_gantt_step_row_contract`: `pin_lapsed` / `pin_clearable` were already missing at HEAD.
+    - `test_p53_r53_8…week_label`: `services/workflow_step_add.py` (P64-T03) has a literal `0, 104`.
+    - `test_p15…audit_is_coalesced` and `test_p21…without_financials` fail only in the full run. Both pass alone; p21 fails when a random UUID contains "123".
+  - ruff clean on every file I touched. The remaining E501s are in `whatif_import.py:354` and `test_openapi_frontend_contract.py:1214`, both pre-existing.
+  - mypy clean on every touched app module. Coverage went to the scratchpad.
+- **For P64-T03:** `test_p35_t05::test_exclusion_refusals_write_nothing` hit 429 when run alone mid-task, because `PDD-Z` now passes schema validation and uses up a rate-limit token. P64-T03's MEMORY says it fixed "p35 limit". It passed in the full run.
+- **Open:** `leader_engineer_id` is set by R65-3 only when the schedule is saved, so it does not move by itself when the calendar passes a handover. That needs a rollover hook or an orchestrator ruling.
+- IMPLEMENTATION_PLAN not edited (the orchestrator marks T03). No stash / reset / checkout / commit. **Gate:** P65-T05 (joint with P64-T05).
+
+## [2026-12-10] P64-T03 fix — R53-8 week-bound literal (backend-builder; not committed)
+- `tests/test_p53_r53_8_week_bounds.py` forbids a literal 52/53/78/79/104/105 in `services/` and `api/` (outside its allowlist). `services/workflow_step_add.py` had `WEEKS_MIN, WEEKS_MAX = 0, 104`. It now imports the shared template range, `schemas.workflow_templates.WEEKS_MIN` / `WEEKS_MAX` (0..104, the same R64-3 bound). Nothing else changed, and the allowlist was not edited.
+- **Verify:** test_p53_r53_8 + test_p64_added_steps_backend + test_p64_migration: 34 passed. ruff is clean and mypy is clean on the file.
+
+## [2026-12-10] P64/P65 gate — security-auditor: PASS
+- **Scope:** OWASP ASVS L2 review of the uncommitted P64 (add step, ADR 0073) and P65 (leaders by week range, ADR 0074) work: `services/workflow_step_add.py`, the POST and PUT changes in `api/routers/workflow_settings.py`, `api/routers/project_leaders.py`, `services/project_leaders.py`, `services/run_row_leaders.py`, `schemas/project_leaders.py`, migrations p73a / p74a, the R65-1 guards in `projects.py` / `engineers.py`, the Gantt / capacity / planning reader changes, and the three frontend files. Read-only review. Ran `test_p65_project_leaders` + `test_p64_added_steps_backend` (migrations excluded): 62 passed.
+- **Verdict: PASS.** 0 Critical, 0 High, 0 Medium, 2 Low, 6 Info.
+- **Verified:**
+  - POST step: `require_roles(SUPER_ADMIN)`. PUT leaders: Registration WRITE, then `ensure_super_admin` before any lookup, so there is no existence oracle. Negative tests cover Admin, Hub Planner, PM and Engineer. No other path creates template or lead-time rows for a new id: `category_admin` copies weight 0, and the p73a trigger blocks reviving an added step's weight.
+  - The R65-1 guard holds on PATCH and the register batch: `ensure_no_leader_schedule` locks the project FOR UPDATE before checking, and the unchanged-value early return writes nothing. Deactivation refuses scheduled projects under its locks. Registration is a new project. What-if, Monte Carlo and plan import strip schedules (`without_leader_schedules`) and never write live projects.
+  - Hub scoping: GET leaders uses `get_scoped_project_or_404` (404 test). Gantt `leader_segments` names are resolved only for in-scope rows, as `assigned_engineer_name` already is (ADR 0028). Utilisation, matrix and resource-load output stays scoped to the caller's engineers (the resource-load `eid in shown` check).
+  - Injection: ORM only. The sequence shift is parameterised UPDATEs. The JSONB `@>` uses bound literals. The p73a SQL is constant. Schemas are strict with `extra=forbid`. Bounds: name 1..200, lists ≤26, dicts ≤64, leader rows payload ≤100 then 422 over 8, weeks 1..5200 (smallint-safe), pct 1..100.
+  - Migrations: schema and function only, with no business-row writes.
+  - Audit rows `workflow_step.add` and `project.leaders` carry no financial fields and no names (ids, weeks and pct only). No logger calls in the new code.
+  - Lock order is consistent with the apply and with R38-5. The leaders version is checked under the project FOR UPDATE.
+  - Frontend: no `dangerouslySetInnerHTML`. The UI gates (SA && canWrite; SA only) match the server.
+  - No secrets in the diff, and no dependency or infra changes, so pip-audit, npm audit, Trivy, TLS and CSP are unchanged.
+- **Findings:**
+  - **S64-1 (Low, integrity race):** `workflow_step_add.py:153-162` reads the workflow's category codes with a plain SELECT, then locks only those codes. If an Admin's `POST /workflow-templates/categories` is uncommitted at that moment (it holds every category FOR UPDATE), the add step waits, then proceeds without the new category. That category ends up with no `workflow_lead_times` row for the added step. Fix: re-read the codes after the lock, or lock the workflow's categories in the query that lists them.
+  - **S65-1 (Low, GDPR OQ #8 note):** GET leaders serves `time_pct` (a per-engineer % of time on the project) and `engineer_active` to every Workspace reader, including Editor-grant and Engineer roles. This is not utilisation, but it is new per-engineer allocation data; it should be listed in the OQ #8 register. Engineers named in segments also gain own-scope project access (intended, R65-8).
+  - **Info:**
+    - p74a docstring header says "Revises: p72a_passed_steps"; the code says p73a.
+    - The p74a downgrade drops the stored leader schedules (expected).
+    - The p73a downgrade cannot run while any added step exists (documented).
+    - No rate limiter on POST step or PUT leaders (SA only; acceptable).
+    - The POST step negative test covers only Admin and Hub Planner (PM and Engineer are not tested; the `require_roles` code path is the same).
+    - CSRF: N/A, bearer-token auth, unchanged.
+- No files modified other than this entry.
+
+## [2026-12-10] P65-T04 follow-up — served `has_leader_schedule` lock, Gantt `no_leader`, 409 shape (frontend-builder; not committed)
+- **Types:** `has_leader_schedule: boolean` on `ProjectRead` (so `WorkspaceProject`) and `ProjectFilterRow`. `GanttStepRow.no_leader: boolean` added; `P40_GANTT_STEP_PIN_DEFAULTS.no_leader = false`. The fixtures that build ProjectRead / ProjectFilterRow rows (dashboard, projects, registration, workspace tests) now carry `has_leader_schedule: false`.
+- **Lock now reads the served flag:**
+  - `ProjectForm`: edit mode and `project.has_leader_schedule`.
+  - Drawer popup: `project.has_leader_schedule`.
+  - Register row: `RegisterLeaderSelect locked={row.has_leader_schedule}`.
+  - The per-project `GET /leaders` for the lock is gone, and `useLeaderScheduleLock` is removed. Only the Workspace Leaders section reads `GET /leaders`.
+- **409:** the backend sends `leaders` (their rows) and `version` (the stored version). "Keep mine" uses the `version` entry's `current_value`; it re-GETs only when that entry is missing. The dialog shows the `leaders` entry and hides `version`. The test proves this: no GET happens between the 409 and the resend, and the resend's `base_version` = `'v2'` (the 409's value, not a later GET's).
+- **Gantt tooltip:** `NO_LEADER_WEEKS_TEXT` "No leader in some weeks" is appended to `stepBarTitle` when `no_leader` is true (`lib/step-row-text.ts` only).
+- **Backend test file (only one edited):** `backend/tests/test_openapi_frontend_contract.py` — `_PENDING_FRONTEND_FIELDS` is emptied (the 4 P65 entries are removed).
+- **Verify:**
+  - `npx tsc -b` clean.
+  - eslint clean on touched files; the one warning is the old `projects-table` virtualizer one.
+  - vitest project-workspace + projects + registration + gantt + dashboard + lib + components/shared + p62/p63 axe: 163 files, 1374 passed (coverage to the scratchpad).
+  - `backend/.venv/bin/pytest tests/test_openapi_frontend_contract.py --no-cov`: 276 passed.
+  - No stash / reset / checkout / commit.
+
+## [2026-12-10] P64-R01 (S64-1) — add-step category lock order (backend-builder; not committed)
+- **S64-1 (security, Low):** `services/workflow_step_add.py` read the workflow's category codes with a plain SELECT before locking only those codes. An add-category committing in between would leave a category with no lead-time row for the new step.
+- **Fix:** the new `lock_workflow_categories(db, workflow_id)` locks every category row of the workflow first (`FOR NO KEY UPDATE`, code order, one query), then re-reads the codes, and repeats until no code is unlocked. `add_category` locks every category row `FOR UPDATE` before it inserts, so once our lock is held it has either committed (the re-read sees it and the next round locks it) or it waits and then copies the new step's rows from its source.
+- **Docstring:** `alembic/versions/p74a_project_leaders.py` header now reads "Revises: p73a_added_steps", matching its `down_revision`.
+- **Tests** (`tests/test_p64_added_steps_backend.py`):
+  - a fake-session unit test of the lock → read → lock → read order, with a code that appears between the first lock and the read;
+  - a DB test: after `add_category` (B2 copied from B), the add step gives every PDD category a PDD-O row (B2 = 4 weeks).
+- **Verify:** P64 backend + migration + R53-8: 36 passed. ruff is clean and mypy is clean on the service.
+
+## [2026-12-10] P64/P65 gate — workflow-auditor: FAIL (one blocking defect, P65-R01)
+- **Read:** DOMAIN_RULES "Added workflow steps" R64-1…R64-12 + I69 and "Several leaders by week range" R65-1…R65-10 + I70; ADR 0073, ADR 0074 (with the P65-T02 note); IMPLEMENTATION_PLAN P64/P65; MEMORY P64-T01…T04, P65-T01…T04, P64-T03 fix, the security PASS, P65-T04 follow-up, P64-R01. No stash / reset / checkout / commit. Coverage off (`--no-cov`, `COVERAGE_FILE` in the scratchpad). The Render DB was not touched.
+- **Method:** independent hand derivations in a scratch test (13 engine cases), plus a throwaway Postgres 17 container: `alembic upgrade head`, then the client_2026 seed (330 projects, 6 hubs, real progress). Every write and run went through the real endpoints (`POST /schedule-runs/greedy-recalc`, `POST /workflow-settings/steps/{wf}`, `POST /workflow-templates/apply`, `PUT /projects/{id}/leaders`, and the GETs for Gantt, Capacity, Planning and the Dashboard).
+- **1. I69: PASS.** Three default 0-week adds: PDD-O design after E, OEM-O lab after D, and PDD-P elapsed after N (the new last step). 302 / 28 / 302 projects were updated.
+  - All 2072 pre-existing run rows are identical: start, end, engineer, chamber, duration, skipped, passed, segments, pin and hold.
+  - Every outcome is identical: completion, within-year, spillover, left-out and reason, expected/projected end, delay and data_error.
+  - The counts are unchanged (134 within year / 65 spillover / 1 left out / 72 P4). The `/dashboard/completing-within-year` output differs only in `schedule_run_version`.
+  - All 278 added run rows are skipped with start = end = the predecessor's end, and have no engineer, no chamber and no `passed`.
+- **R64-8: PASS.** `apply` with PDD-O = 3 weeks on category B (`all_not_reached`) reached 78 figure-carrying B projects.
+  - Their A–N `effort_weeks` / `plan_weeks` are unchanged, and the A–N run durations are unchanged.
+  - Every scheduled row runs 3 weeks of effort: span 3 at FTE 1.0 and span 6 at FTE 0.5 = ceil(3/fte). It is not skipped.
+  - A project that had already reached the step was correctly `not_applied: reached_stage`.
+- **2. I70 / R65-5: PASS (engine).** Each case was hand-derived first, then run under greedy and CP-SAT, with `validate_invariants` clean:
+  - A (1.0) on 31–33 → B (0.5) from 34, d = 5. The step runs 31–37 with segments a 31–33 / b 34–37 (3 + 4×0.5). The next step (d = 3) runs 38–43 = ceil(3/0.5).
+  - Exact decimals: a 0.7, then b 0.1, d = 1 → 31–34. A float sum would give 35.
+  - A single row at FTE 0.3 gives ceil: d = 1 → 4 weeks, d = 3 → 10 weeks. This equals the plain single-leader run.
+  - Two projects sharing a leader in the same weeks are serialised (31–33/34–35, then 36–38/39–40). In the contended handover case p2 gets a 35–36 / c 37–38.
+  - A gap rejects start 31 and lands at 34–36.
+  - A closed schedule that runs out gives LEFT_OUT `no_leader`.
+  - Frozen gap week: a 25, nobody in 26, c 27 → `no_leader` = True. B is all c.
+  - **On the hosted-like DB:** PDD-E, d = 4. Atul (0.5) leads to week 43, then Nikhil (0.75). The run gives 42–47 with segments Atul 42–43 / Nikhil 44–47 (0.5 + 0.5 + 4×0.75 = 4.0). It was 42–49 single-leader.
+  - Every row of projects that do not touch either engineer is identical. The goldens are unchanged (scheduling suite green).
+- **3. Reconciliation: FAIL (P65-R01).**
+  - **What agrees:** Gantt segments and names, `assigned_engineer` = leader(start), matrix busy weeks per segment, and the Dashboard within-year count = the run's count (127 = 127).
+  - **What is wrong:** per-engineer weekly load and totals spread a segmented row's effort **evenly over the span**, not by the week's leader FTE.
+  - On the DB case, Capacity books Atul 0.67/week in 42–43, which is 156.98% utilisation, while R65-5 says he does 0.5. Nikhil gets 0.67/week in 44–47 instead of 0.75. The row totals are Atul 1.33 / Nikhil 2.67, where the model gives 1.0 / 3.0. Planning resource-load carries the same split.
+  - A single-leader row can never book more than its leader's FTE in a week (d/ceil(d/fte) ≤ fte). A segmented row can, so a handover shows a false overload on the low-FTE leader and under-reports the other leader.
+- **4. CP-SAT pre-model walk: acceptable for release as documented (ADR 0074 note: "whatever its priority"). It is not a gate defect.**
+  - Failure case, reproduced: P1 project M (single leader a, a 3-week design step) and P2 project S (schedule: a, open), same weeks. Greedy gives M 31–33 / S 34–36. CP-SAT gives S 31–33 / M 34–36, so the P1 is delayed behind the P2.
+  - The same inversion happens with a non-VIP schedule project vs a VIP, and with a non-queued P3 vs a P1. Queued P3 and P4 are unaffected (verified).
+  - **Why it is acceptable:** only greedy runs are ever activated. Every `activate=True` path uses `SolverType.GREEDY`. `/schedule-runs/cp-sat-dispatch` keeps `activate=False`, and OQ #10 blocks activating CP-SAT. So the live plan, the Dashboard, Capacity and the Gantt never show it.
+  - **Condition:** it must be fixed (model the per-week leader, or walk scheduled projects in `scheduling_order` among the modelled ones) before any CP-SAT run can become active. A greedy-vs-CP-SAT diff on a portfolio with a schedule project will show this divergence. That divergence is explained, not a bug.
+- **5. Rulings on the P65-T03 choices:**
+  - (a) **Inactive engineers' rows book nobody, even in past frozen weeks: accepted.**
+    - This is consistent with I43 (inactive engineers are never in the input or pools), and it never books a person the planner can no longer assign.
+    - It does diverge from the ADR 0074 implementation note ("fixed placements book leader(w) … whatever that leader's … activity") and from the R65-5 reading "supplies until their deactivation week". A past week of a deactivated engineer shows `no_leader`. The engine was verified: a frozen row whose start leader is absent gets `assigned_engineer_id` None and `no_leader` True.
+    - **Required:** a one-sentence DOMAIN_RULES R65-9 amendment, "a covering row whose engineer is inactive books nobody and flags `no_leader`, in every week". This is part of P65-R01.
+  - (b) **Even weekly spread on a handover row: rejected.** See 3; it is the blocking defect.
+  - (c) **The current leader is recomputed only on save: accepted.** R65-3 says "when a schedule is saved", and the scheduler reads the schedule, not `leader_engineer_id`.
+    - Note for P65-F01: once the calendar passes a handover, the R38 deactivation guard keys on the stale current leader. It blocks the past leader and lets the real current leader be deactivated without a schedule edit. The deactivation preview does count the segment load.
+    - Schedule F01 right after the gate.
+- **6. Tests:**
+  - `pytest tests/scheduling --no-cov`: 1085 passed.
+  - P64/P65 backend tests plus R53-8 and the OpenAPI contract: 350 passed.
+  - Referee scratch tests (not in the repo): 13 engine cases and 1 seeded-DB end-to-end, all green.
+- **Remediation P65-R01 (blocking, backend-builder):**
+  - **Store each segment's FTE at run time:** `services/schedule_persistence.py:850` (`segments_json`), so history is stable when an FTE is edited later.
+  - **Per-week effort of a segmented row** (`services/run_step_effort.py:190` / `:198`, the `spread_effort` call sites):
+    - For a Not Started, non-frozen, non-pinned row: `fte(leader(w))` per week, with the remainder on the last week, so it sums to `duration_weeks`.
+    - For an In Progress / Blocked tail: the same weighting over the tail weeks.
+    - Frozen, Done and pinned rows keep the even spread (I10: a frozen row is not stretched).
+  - **Use the same split in `services/run_row_leaders.py:122-143` `split_effort_evenly`,** which `api/routers/planning.py:476` uses. `api/routers/capacity.py:965` and `services/engineer_status.py:426` then follow through `weekly_effort_for_rows`.
+  - **Test:** the hand case Atul 0.5 → Nikhil 0.75, d = 4, 42–47. Expect 0.5/0.5 then 0.75×4, totals 1.0 / 3.0, and no week of a segmented row above that week's leader FTE.
+  - **DOMAIN_RULES** R65-8 gets that sentence, and R65-9 gets the inactive-engineer sentence above.
+  - **Re-gate:** the workflow-auditor re-checks P65-R01 only. I69, R64-8, I70, the goldens and the CP-SAT ruling stand.
+
+## [2026-12-10] P65-R01 — a handover row's weekly effort follows each week's leader FTE (R65-8 as amended) (backend-builder; not committed)
+- **Defect (workflow-auditor FAIL):** a segmented run row's effort was spread evenly over its span. In the seeded case (Atul 0.5 → Nikhil 0.75, d = 4, weeks 42–47) Atul showed 0.67 a week (157 %) and the totals were 1.33 / 2.67.
+- **Segment FTE stored at run time:** `services/project_leaders.segments_json(segments, fte_by_engineer)` adds `fte` (the leader's FTE in the run's own input) to each stored segment. `schedule_persistence` passes the run input's FTEs.
+  - Internal only: the Gantt still serves `{engineer_id, engineer_name, from_week, to_week}` (`served_leader_segments` reads those keys), so the exact-mirror contract is unchanged.
+  - A segment without `fte` (rows written before R01) falls back to the even spread.
+- **`services/run_step_effort`:**
+  - New `segment_fte_by_week(leader_segments)` and `spread_by_fte(first, last, amount, fte_by_week)`. Each led week books its leader's FTE, the last led week takes the remainder, and a week with no leader books 0. The row sums to `duration_weeks` and no week goes above its leader's FTE.
+  - `weekly_effort_for_rows` applies it to segmented rows of non-frozen projects that are not pinned and not live-Done:
+    - Not Started: the whole row;
+    - In Progress / Blocked: the done effort stays even before the tail (as `spread_effort`), and the remaining effort is FTE-weighted on the tail (`_tail_by_fte`). Without a split, the whole row is FTE-weighted.
+  - Frozen, Done and pinned rows keep the even spread (I10). Rows without segments go through the untouched `spread_effort` path, so they are byte-identical.
+- **Planning:** `split_effort_evenly` is removed. `/planning/resource-load` now sends segmented design rows through `weekly_effort_for_rows` + `split_weekly`, the Capacity rule. Non-segmented rows still add `duration_weeks` as before.
+  - `capacity.py` (engineer utilisation cells and totals) and `engineer_status._remaining_design_load` already read `weekly_effort_for_rows`, so they follow.
+- **Tests** (`tests/test_p65_leader_runs.py`, +4):
+  - `spread_by_fte` (the hand case, exact decimals, never above the week FTE, gap week 0);
+  - Atul/Nikhil end to end: utilisation 0.5/0.5 then 0.75×4, totals 1.0 / 3.0, no week above 100 %, planning load 1.0 / 3.0, Gantt segment keys unchanged;
+  - rows without segments equal `spread_effort`, and a frozen handover row stays even (4/6 a week);
+  - a real run stores the segment FTEs and no week goes above its leader's FTE.
+  - The earlier persistence assertion now includes `fte`.
+- **Verify:**
+  - P65 tests plus the capacity / planning / utilisation / P20 / P37 / P38 / P53 suites and the OpenAPI contract: 582 passed, 1 failed (`test_p20::test_gantt_step_row_contract`, the known HEAD failure).
+  - ruff and mypy clean on the touched files. Coverage went to the scratchpad.
+- No stash / reset / checkout / commit. IMPLEMENTATION_PLAN not edited. **Gate:** re-audit P65-R01 for P65-T05.
+
+## [2026-12-10] P64/P65 gate — workflow-auditor re-check (P65-R01): PASS
+- **Scope:** P65-R01 only, as offered in the FAIL entry. I69, R64-8, I70, the goldens and the CP-SAT ruling stand from that entry. No stash / reset / checkout / commit. Coverage off; the Render DB was not touched.
+- **Method:** the same throwaway Postgres 17 container with the client_2026 seed (330 projects) and the same handover through `PUT /projects/{id}/leaders`: PDD-E, d = 4, Atul (FTE 0.5) to week 43, then Nikhil (0.75). Greedy run 42–47.
+  - The row stores `fte` on each segment (0.5 / 0.75).
+  - To isolate the row, I re-read every surface with the row's segment `fte` removed (which gives the old even spread), then restored it.
+- **Results:**
+  - **Weekly effort of the handover row:** 0.5, 0.5, then 0.75 × 4. Per engineer it is Atul 1.0 and Nikhil 3.0, which sums to `duration_weeks`.
+  - **Capacity utilisation:** Atul is 0.5 in weeks 42–43 (it was 0.67) and Nikhil 0.75 in weeks 44–47 (it was 0.67).
+    - Served totals are Atul 77.0 / Nikhil 64.0, a change of −0.333 / +0.333 from the even spread. So this row now contributes exactly 1.0 / 3.0.
+    - Planning resource-load and `engineer_status._remaining_design_load` show the same deltas: 1.0 / 3.0.
+  - **No week above its leader's FTE:** no week of any segmented row in the run books above its leader's FTE, and every row sums to its duration.
+  - **Rows without segments are unchanged:** every other engineer's utilisation is identical with and without the change. The code path for those rows is still the untouched `spread_effort`.
+  - **Frozen and pinned stay even:** the same row with its project flipped to frozen, and separately with the row pinned, keeps the even spread of 0.6667 a week (I10). The Done check is also in the code, `run_step_effort.py:244`.
+  - **DOMAIN_RULES:** the amended R65-8 (segment FTE stored at run time; FTE-weighted Not Started rows and In Progress tails; remainder on the last week; frozen, Done and pinned stay even) and R65-9 (an inactive engineer's row books nobody in any week, including past frozen weeks, and is flagged `no_leader`) match the code. The code is `services/run_step_effort.py` (`segment_fte_by_week`, `spread_by_fte`, `_tail_by_fte`), `services/project_leaders.segments_json`, and the `/planning/resource-load` path through `weekly_effort_for_rows`.
+  - The Dashboard within-year count still equals the run's count (127 = 127).
+- **Non-blocking notes:**
+  - (a) A segment whose leader has FTE ≤ 0, or a row persisted before R01, has no `fte`, so the whole row falls back to the even spread. That is documented.
+  - (b) An In Progress tail that crosses a temporarily inactive week of an active engineer books that week at the stored FTE. The engine adds 0 there. Totals still sum, and no week goes above its leader's FTE. This is a rare display-only edge.
+- **Tests:** `tests/scheduling` + P65 runs/leaders + P64 backend + OpenAPI contract: 1439 passed. The referee DB scratch test is green.
+- **Verdict:** the workflow-auditor leg of P64-T05 / P65-T05 is **PASS**. The CP-SAT condition (fix before any CP-SAT run can be activated, OQ #10) and P65-F01 carry forward.
+
+## [2026-12-10] P64/P65 gate — qa-inspector: **PASS** (ADR 0073 added steps + ADR 0074 leaders by week range, incl. P64-R01 and P65-R01; 5 new QA test files; not committed; no git index changes)
+- **Read:** DOMAIN_RULES "Added workflow steps" R64-1…R64-12 / I69 and "Several leaders by week range" R65-1…R65-10 / I70 (incl. the R65-8 / R65-9 P65-R01 amendments that landed mid-run); ADR 0073, 0074; IMPLEMENTATION_PLAN P64/P65; every MEMORY entry dated 2026-12-10 (T01–T04, T03 fix, security PASS, T04 follow-up, P64-R01, workflow-auditor FAIL → P65-R01 → auditor PASS).
+- **Tree stability:** run 1 (backend 16:59) predates both remediations: P64-R01 (`workflow_step_add.py`, 17:00:04) and P65-R01 (`run_step_effort` / `project_leaders` / `schedule_persistence` / `run_row_leaders` / `planning.py` 17:09–17:10, `test_p65_leader_runs.py` 17:11) landed during it. **Run 1 is discarded.** Run 2 started 17:19 on the final tree; afterwards the only `.py/.ts/.tsx` newer than its start is my own `tests/test_p64_p65_qa_gate.py` (2 R01 tests added after), which then ran green in the final targeted run.
+- **Backend (run 2, final tree; `pytest tests --ignore=tests/scheduling`, testcontainers PG 17, COVERAGE_FILE in the scratchpad):** **3294 passed, 2 failed**, both known / not P64-P65:
+  - `test_migrations::test_migration_up_down_up_down_cycle`: `assert 45 == 38` (stale `EXPECTED_TABLE_COUNT`; was 44 at P63, +1 = p74a `project_leaders`).
+  - `test_p20_fte_followups::test_gantt_step_row_contract`: extra `pin_lapsed` / `pin_clearable` only (HEAD failure; `leader_segments` / `no_leader` / `passed` are not in the diff).
+  - The flaky `test_p15…audit_is_coalesced` / `test_p21…without_financials` passed in both runs.
+  - **Coverage 96.91 %** (23502 stmts, 727 missed; ≥70 %). P64/P65 files: `workflow_step_add` **100**, `api/routers/project_leaders` 100, `schemas/project_leaders` 100, `services/project_leaders` 99, `schedule_persistence` 100, `run_row_leaders` 92, `run_step_effort` **81** (R01's In Progress tail split 284–293 and the segment-FTE fallbacks 105–108 were uncovered → tests added below), `planning` 99, `capacity` 99, `gantt` 99, `workflow_settings` 98, `engineer_status` 98.
+- **Scheduling** (`pytest -c pytest-scheduling.ini`, final tree): **1089 passed, 0 failed** (1085 + my 4). **Coverage 95.66 %** (≥85 %): leaders 95, passed 98, greedy 96, invariants 93, cp_sat 98, types 100.
+- **Golden files:** `test_golden_files.py`, `test_p9_golden.py`, `_fixtures.py`, `_whatif_fixtures.py` have **no diff vs HEAD** and pass. Edited pre-existing scheduling tests are field-list / canonical-strip only (`test_p33_gaps`, `test_p36_band_rank`, `test_p37_current_week`, `test_p40_step_pins`); no pinned digest changed.
+- **Alembic:** single head `p74a_project_leaders`; chain p72a → p73a → p74a (p74a docstring now says p73a). Up/down/up green in run 2: `test_p64_migration::test_up_down_up`, `test_p65_project_leaders::test_p65_migration_up_down_up`.
+- **Contract:** `test_openapi_frontend_contract.py` green (in run 2 and the final targeted run); `_PENDING_FRONTEND_FIELDS` is `{}`.
+- **Final targeted re-run (orchestrator request, after R01):** P64 backend + migration + QA gate, `test_p65_leader_runs`, `test_p65_project_leaders`, R53-8, OpenAPI contract, every capacity / planning / utilisation file (p11, p13, p15, p19, p25, p27, p29, capacity_supply): **496 passed, 0 failed**.
+- **Frontend:** `npx tsc -b` clean; `eslint .` **0 errors**, 21 warnings (all pre-existing React-compiler / virtualizer warnings, none in a P64/P65 file); full vitest with coverage to the scratchpad (`reportOnFailure`): **2727 passed, 1 failed** (326 files) — the known `app.test` "navigates to the Project Execution Timeline surface on nav click" (`slider "Zoom"` not found). **Coverage: lines 91.16 %, statements 89.09 %, branches 81.05 %, functions 89.04 %.** P64/P65 files (lines / branches): `add-step-dialog` 93.7/87.0, `lib/add-step` 100/74.6, `steps-tab` 92/75.7, `leaders-section` 95.6/89.1, `lib/leader-schedule` 100/89.9, `lib/api/project-leaders` 100/75, `step-colors` 100/94.1, `served-steps` 100/75, `step-row-text` 100/95.5, `register-leader-cell` 100/100, `project-form` 97.7/94.0, `use-gantt-url-filters` 100/100.
+- **Test quality review (gaps found → tests added, no feature code):**
+  - Builders' tests are solid: I69 is checked byte-for-byte (engine fixture of 10 contended projects, greedy and CP-SAT, plus a negative control) and at the service level; R65-5 goldens are hand-derived; every engine test runs `validate_invariants`; the 409 "Keep mine" test proves no re-GET.
+  - Gaps: (1) R64-1 403 only for Admin / Hub Planner; (2) no project registered through `POST /projects` **after** an add; (3) no backend reader check (Gantt / register popup / category timelines) for an added step; (4) R64-10 only tested at 0 weeks (never passed) — never a weeks > 0 added step being passed; (5) no P64 × P65 interaction (an added design step under a handover); (6) R65-1 PUT 403 not covered for Portfolio Manager / Executive Viewer; (7) R01 In Progress handover tail and pre-R01 segment fallback untested; (8) frontend: no Workspace round trip, no Matrix / Register view of an added step, and axe only filtered to serious/critical.
+  - **Added:**
+    - `backend/tests/test_p64_p65_qa_gate.py` (15): POST step 403 for PM / Engineer / Executive Viewer / Auditor with nothing written (template, lead times, shift, audit); a project registered via `POST /projects` after a design add (A 4 / B 3) and a lab add (A 2, room 1) gets O at seq 6 = 4 wks and P at seq 16 = 2 wks / hold 1 while the existing project keeps 0; P is LEFT_OUT `no_chamber_step_id = PDD-P` until a chamber ticks it (R64-9), then O books the leader 4 wks and P a chamber with hold 1; Gantt serves 16 rows in order (O 6th, P last), register-steps lists O / P in order, category timelines carry O at 4 / 3 / 0 for A / B / C; PUT leaders 403 for PM / Hub Planner / Executive Viewer with nothing stored; R01 tail hand case (42–47, d 4, Atul 0.5 → Nikhil 0.75, tail 44 with 3 left → 0.5, 0.5, 0.75 × 4, sum 4, never above the week FTE) and 6 segment-FTE fallback cases.
+    - `backend/tests/scheduling/test_p64_p65_qa_gate.py` (4): an added design O at 3 wks is **passed** by a started H (start = end = 29, d 0, no engineer / chamber, greedy == CP-SAT, I68); at 0 wks it is skipped, never passed; hand-derived handover: chain A 4 / O 3 / B 2, eng-a (1.0) ≤ 33 then eng-b (0.5) → A 31–35 segments a 31–33 / b 34–35, O 36–41, B 42–45, greedy == CP-SAT, I70 clean; two projects sharing a scheduled leader serialise through the added step (31–37 / 38–44).
+    - `frontend/src/surfaces/p64-p65-gate-axe.test.tsx` (8): all-impact axe on the dialog and the Leaders section (below); Register `StepChips` with PDD-O between E and F (toggleable) and a 0-week added copy N/A; PDD-O may be the current step and its exclusion is sent in workflow order.
+    - `frontend/src/surfaces/project-workspace/ProjectWorkspacePage.leaders.p65.test.tsx` (1): real Workspace page, "Add a leader schedule" (defaults: current leader, W31, open) → add a row → save; PUT body sorted with `base_version: null`; the page re-reads the schedule (Current on Ben) and the workspace (header "Leader: Ben Rao", R65-3); Details edit then shows the R65-1 lock with the `#leaders` link.
+    - `frontend/src/surfaces/workflow-settings/WorkflowSettingsPage.added-step.p64.test.tsx` (3): Matrix column PDD-O after E / before F, title, Resource "Design", cells (A+ 3, B 0), A+ total 47 / D 25; a Resource save PUTs all 15 steps with O and F's [E, O]; all-impact axe on the grid.
+    - ruff check + format clean on both backend files; tsc and eslint clean on the three frontend files.
+- **Axe (all impacts, `color-contrast` and `region` off as in `@/test/axe`): 0 violations (critical 0 / serious 0 / moderate 0 / minor 0)** on: the Add step dialog (default; lab + room weeks + non-default warning + both-lists overlap error; blank-name alert; server error); the Leaders section read view (Admin, inactive tag, open row), empty state (Admin and SA), edit view clean and with validation errors; the Matrix grid with an added column; the Register chips with an added step.
+- **Hygiene:** every pytest run used `COVERAGE_FILE` in the scratchpad or `--no-cov`; vitest coverage went to the scratchpad. Tracked `backend/.coverage` mtime unchanged (2026-11-26 01:25). No stash / reset / checkout, no index change, no commit.
+- **Verdict:** P64-T05 / P65-T05 qa leg **PASS**. No failure is attributable to P64 or P65 (incl. R01s). IMPLEMENTATION_PLAN rows left to the orchestrator.
+
+## [2026-12-10] P64/P65 gate — combined result: PASS (orchestrator)
+- **qa-inspector: PASS.** The verdict covers the final tree (after R01).
+  - **Backend:** 3294 passed. The 2 failures are the known ones: test_migrations table count, and the p20 gantt_step_row_contract pin fields. Coverage 96.91%.
+  - **Scheduling:** 1089 passed, coverage 95.66%. Goldens have no diff.
+  - **Migrations and contract:** single head p74a (p72a → p73a → p74a), up/down/up OK. Contract test passes with `_PENDING_FRONTEND_FIELDS` empty.
+  - **Frontend:** tsc clean; vitest 2727 passed + the known app.test failure; lines 91.16%. Axe: 0 violations at every impact.
+  - **QA added:** `tests/test_p64_p65_qa_gate.py`, `tests/scheduling/test_p64_p65_qa_gate.py`, `p64-p65-gate-axe.test.tsx`, a Workspace leaders round trip, and the Matrix with an added step.
+- **workflow-auditor: PASS after P65-R01.**
+  - **I69:** on the seeded 330-project DB, all 2072 pre-existing run rows are identical and within-year stays 134.
+  - **R64-8** holds.
+  - **I70 / R65-5:** hand-derived and confirmed.
+  - **R01:** a handover row's weekly effort is now FTE-weighted (Atul 0.5 → Nikhil 0.75 gives 1.0 / 3.0).
+  - **CP-SAT fallback:** accepted for release. It must be fixed before any CP-SAT run can be activated (OQ #10). Failure case: a P1 with a single leader waits behind a P2 with a schedule in CP-SAT only.
+  - **Accepted:** inactive engineers' rows book nobody (R65-9 amended); the current leader is recomputed only on save (P65-F01 next).
+- **security-auditor: PASS.** S64-1 Low was fixed in P64-R01. S65-1 Low (time % readable by everyone who reads the Workspace) was added to OQ #8.
+- **Phases P64 and P65 CLOSED.**
+- **Open follow-ups:**
+  - P65-F01: refresh the current leader on the weekly rollover (the deactivation guard keys on the stale current leader).
+  - CP-SAT per-week-leader model.
+  - OQ #127 and OQ #128. The client one-pager is `docs/client/leader-time-sharing-question.pdf`.

@@ -33,6 +33,7 @@ from scheduling.whatif import AppliedScenario, apply_scenario, classify_outcome
 from schemas.whatif import SimulateExportIn, SimulateResponse
 from services.export_builder import xlsx_bytes
 from services.outcome_buckets import outcome_label
+from services.passed_steps import PASSED_STATUS_LABEL
 from services.priority_applicability import (
     effective_priority,
     effective_priority_display,
@@ -86,6 +87,8 @@ GANTT_DATA_HEADERS: list[str] = [
     "start_week",
     "end_week",
     "skipped",
+    # P63 (ADR 0072 R63-3): "Passed (not recorded)" on a passed row, else blank.
+    "step_status",
     "pinned",
     "engineer_name",
     "chamber_code",
@@ -172,6 +175,7 @@ def planner_book(
                     resource=engineer or chamber,
                     skipped=st.skipped,
                     pinned=st.pinned,
+                    passed=st.passed,
                 )
             )
             data.append(
@@ -188,6 +192,7 @@ def planner_book(
                     "start_week": st.start_week,
                     "end_week": st.end_week,
                     "skipped": st.skipped,
+                    "step_status": PASSED_STATUS_LABEL if st.passed else None,
                     "pinned": st.pinned,
                     "engineer_name": engineer,
                     "chamber_code": chamber,

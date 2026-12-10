@@ -479,7 +479,9 @@ def _step_weeks(
     for kind, (resplit, figure) in figures.items():
         if not resplit:
             continue
-        members = [s for s in steps if s.kind == kind]
+        # ADR 0073 R64-8: an added step is outside the split (no weight); it
+        # keeps its own weeks, and a cleared figure does not re-copy it.
+        members = [s for s in steps if s.kind == kind and not dc.is_added_step_id(s.step_id)]
         inputs = [
             EffortStepInput(
                 step_id=s.step_id,

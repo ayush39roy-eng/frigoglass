@@ -1444,3 +1444,38 @@ at the P62 gate.
 
 **Assuming until answered:** both as built (ADR 0071 R62-1, R62-2, R62-11).
 **Who must answer:** owner.
+
+### 126
+**Does a recorded later step mean the earlier steps were done or dropped?** *(2026-11-25, P63, ADR 0072, non-blocking)*
+
+When a project has a later step In Progress or Done but an earlier step still Not Started (for
+example, Commercialization in progress while Pre-Production was never recorded), the planner now
+treats the earlier step as **passed**. It is not scheduled again and shows on the Gantt as
+"Passed (not recorded)".
+
+- Steps that the template lets run side by side (negative gaps, for example category B's TF-1 and
+  Certification) never pass each other.
+- If a step really still has to be done, record it (check-in or Register), or move the current
+  step back to it.
+
+**Assuming until answered:** as built (ADR 0072, owner answer "Treat as passed").
+**Who must answer:** owner (confirm).
+
+### 127
+**Added workflow steps: removal and the Excel import** *(2026-12-10, P64, ADR 0073, non-blocking)*
+
+1. Should a Super Admin be able to **remove** a step they added? As built, they can't, and setting it to 0 weeks neutralises it.
+2. The Excel plan import and the import format keep their 14 columns (A–N). Should added steps get import columns too?
+
+**Assuming until answered:** no removal; the import ignores added steps.
+**Who must answer:** owner.
+
+### 128
+**Should "% of time" change the plan?** *(2026-12-10, P65, ADR 0074, non-blocking)*
+
+A leader row records the share of the leader's time given to the project (e.g. 50%). As built, the % is shown but the planner books every leader full time, on one design step at a time. Making it count, so a 50% leader works at half speed and can lead another project in the same week, is a change to the core booking rule (~1.5 days).
+
+**Assuming until answered:** shown only, not scheduled.
+**Who must answer:** owner.
+
+> **#8 register addition (2026-12-10, security gate S65-1):** each project's leader schedule (engineer, weeks, % of time) can be read by everyone who can read that project's Workspace. This is per-engineer allocation data, not utilisation, but it should be listed with the other engineer-level personal data in OQ #8.

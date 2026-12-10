@@ -31,7 +31,8 @@ them:
      `greedy.prebook_anchored_steps` (capacity consumed only for weeks >=
      CURRENT_WEEK; conflicts flagged, never resolved by moving them — I11).
   3. **Projects that cannot be optimised** — data-error rejections, no
-     leader, a lab step with zero eligible chambers, a `Blocked` hold, an
+     leader, a leader schedule (ADR 0074: the per-week leader is walked by
+     the greedy code), a lab step with zero eligible chambers, a `Blocked` hold, an
      anchored step behind a not-started predecessor, or a project with no
      searchable step at all. These are resolved with the greedy walk on the
      same shared resource state, before the model is built.
@@ -139,6 +140,7 @@ from scheduling.greedy import (
     prepare_run,
     project_counts_toward_year,
     project_queue_tier,
+    resolve_leader,
     run_greedy_sgs,
     year_flags,
 )
@@ -328,7 +330,7 @@ def run_cp_sat(
             num_pre_resolved += 1
             pre_model_ids.append(pid)
             continue
-        leader = ctx.engineers_by_id.get(project.leader_engineer_id or "")
+        leader = resolve_leader(project, ctx.engineers_by_id)
         if leader is None:
             outcomes_by_id[pid] = _no_leader_outcome(project, plan, current_week)
             num_pre_resolved += 1
@@ -401,7 +403,13 @@ def run_cp_sat(
         # `prebooked`), so no precedence constraint goes *into* it, and its
         # release set `{q} ∪ ⋃R(p)` constrains its successors from
         # `max(end, release) + 1 (+ w)`.
-        sources = plan.release_sources() if plan.has_overlap or plan.pinned_step_ids else None
+        # ADR 0072 (R63-2 as amended at P63-R01): a passed step passes its
+        # upstream release on, so a project with one uses the release sets too.
+        sources = (
+            plan.release_sources()
+            if plan.has_overlap or plan.pinned_step_ids or plan.has_passed
+            else None
+        )
 
         def release_terms(
             ids: Iterable[str],
@@ -825,6 +833,14 @@ def _needs_greedy(ctx: RunContext, plan: ProjectPlan, prebooked: dict[str, _Plac
 
     if plan.held_step_ids:
         return True
+    if plan.project.leader_schedule:
+        # ADR 0074 (documented path, MEMORY P65-T02): a project with a leader
+        # schedule is not a model variable; it is walked by the shared greedy
+        # code (per-week leader, `greedy._search_scheduled_design`) on the
+        # shared resource state before the model is built, like a Blocked
+        # hold. Its rows are therefore greedy's rows given the fixed
+        # placements walked before it.
+        return True
     region = _lab_region_for_hub(plan.project.hub)
     searchable = 0
     pinned = plan.pinned_step_ids
@@ -974,11 +990,12 @@ def _extract_outcome(
                 step.kind,
                 pv.prebooked[step.step_id].start_week,
                 pv.prebooked[step.step_id].end_week,
-                plan.steps[step.step_id].duration,
+                plan.steps[step.step_id].row_duration_weeks,
                 pv.prebooked[step.step_id].engineer_id,
                 pv.prebooked[step.step_id].chamber_id,
                 pinned=step.step_id in pinned,
                 lab_hold_weeks=pv.prebooked[step.step_id].lab_hold_weeks,
+                passed=plan.steps[step.step_id].passed,
             )
             for step in plan.workflow.steps
             if step.step_id in pv.prebooked
@@ -996,8 +1013,8 @@ def _extract_outcome(
             no_leader=False,
             no_chamber_step_id=None,
             steps=kept,
-            start_week=min((r.start_week for r in kept), default=None),
-            end_week=max((r.end_week for r in kept), default=None),
+            start_week=min((r.start_week for r in kept if not r.passed), default=None),
+            end_week=max((r.end_week for r in kept if not r.passed), default=None),
             unconstrained_end_week=unconstrained,
             expected_end_week=_expected_end_week(project, unconstrained),
             projected_end_week=None,
@@ -1030,11 +1047,12 @@ def _extract_outcome(
                     step.kind,
                     pl.start_week,
                     pl.end_week,
-                    sp.duration,
+                    sp.row_duration_weeks,
                     pl.engineer_id,
                     pl.chamber_id,
                     pinned=sid in pinned,
                     lab_hold_weeks=pl.lab_hold_weeks,
+                    passed=sp.passed,
                 )
             )
             continue
@@ -1063,7 +1081,8 @@ def _extract_outcome(
         )
 
     steps_tuple, manual_overlap = _with_manual_overlap(plan, tuple(steps_out), current_week)
-    non_skipped = [s for s in steps_tuple if not s.skipped]
+    # ADR 0072 (I68): a passed row's marker is not part of the project's span.
+    non_skipped = [s for s in steps_tuple if not s.skipped and not s.passed]
     start_week = min(s.start_week for s in non_skipped)
     end_week = max(s.end_week for s in non_skipped)
     # R42-4 / I50: the shared year basis. A solvable project always counts

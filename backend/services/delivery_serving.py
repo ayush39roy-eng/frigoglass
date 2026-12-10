@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.enums import WorkflowStepKind
@@ -38,6 +40,7 @@ from schemas.delivery import (
 )
 from services.active_run import step_kinds_for_run
 from services.priority_applicability import effective_priority
+from services.run_row_leaders import row_engineer_spans
 
 #: R53-2 copy of a `beyond_horizon` row.
 BEYOND_HORIZON_COPY = "Cannot be scheduled within {n} years — check resources"
@@ -227,6 +230,16 @@ def stored_left_out_reason(o: ScheduleRunProjectOutcome, run: ScheduleRun) -> st
 # --- R53-9: leader tails of a stored run (I63) -----------------------------------------
 
 
+@dataclass(frozen=True)
+class _RowView:
+    """The run-row fields `row_engineer_spans` reads."""
+
+    assigned_engineer_id: uuid.UUID | None
+    start_week: int
+    end_week: int
+    leader_segments: Any
+
+
 async def run_leader_tails(
     db: AsyncSession, run: ScheduleRun
 ) -> tuple[dict[uuid.UUID, LeaderTail], dict[uuid.UUID, uuid.UUID]]:
@@ -247,20 +260,34 @@ async def run_leader_tails(
                 ScheduleRunProjectStep.assigned_engineer_id,
                 ScheduleRunProjectStep.end_week,
                 ScheduleRunProjectStep.skipped,
+                ScheduleRunProjectStep.start_week,
+                ScheduleRunProjectStep.leader_segments,
             ).where(
                 ScheduleRunProjectStep.schedule_run_id == run.id,
-                ScheduleRunProjectStep.assigned_engineer_id.is_not(None),
+                or_(
+                    ScheduleRunProjectStep.assigned_engineer_id.is_not(None),
+                    ScheduleRunProjectStep.leader_segments.is_not(None),
+                ),
             )
         )
     ).all()
     design_rows: list[tuple[str, int]] = []
     latest: dict[uuid.UUID, tuple[int, uuid.UUID]] = {}
-    for pid, step_id, eid, end_week, skipped in steps:
-        if skipped or eid is None or kinds.get(step_id) != WorkflowStepKind.DESIGN:
+    for pid, step_id, eid, end_week, skipped, start_week, segments in steps:
+        if skipped or kinds.get(step_id) != WorkflowStepKind.DESIGN:
             continue
-        design_rows.append((str(eid), end_week))
-        if pid not in latest or end_week > latest[pid][0]:
-            latest[pid] = (end_week, eid)
+        # ADR 0074 (R65-8): each segment's leader up to its own last week.
+        spans = (
+            [(e, to) for e, _, to in row_engineer_spans(
+                _RowView(eid, start_week, end_week, segments)
+            )]
+            if segments
+            else ([(eid, end_week)] if eid is not None else [])
+        )
+        for leader, last in spans:
+            design_rows.append((str(leader), last))
+            if pid not in latest or last > latest[pid][0]:
+                latest[pid] = (last, leader)
     outcomes = (
         (
             await db.execute(
