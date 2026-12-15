@@ -626,6 +626,15 @@ class RegisterEditPatch(BaseModel):
     project_id: uuid.UUID
     status: ProjectStatus | None = None
     leader_engineer_id: uuid.UUID | None = None
+    #: P66-T03b (ADR 0075 R66-2 / R66-3): the FULL new leader team, ordered,
+    #: the first is the main leader; the PATCH's rules and codes, reported as
+    #: this row's error (`LEADER_*`, `UNKNOWN_LEADER`). Only a sent key applies.
+    #: When `leader_engineer_id` is sent too it must equal the first entry
+    #: (`LEADER_IDS_MISMATCH`). `base.leader_engineer_ids` is compared in order.
+    #: Not nullable (`[]` = no leader; `null` is the request's validation 422).
+    leader_engineer_ids: list[uuid.UUID] = Field(
+        default_factory=list, max_length=LEADER_IDS_PAYLOAD_CAP
+    )
     actual_start_week: int | None = Field(default=None, ge=1)
     actual_end_week: int | None = Field(default=None, ge=1)
     design_effort_weeks: EffortWeeks | None = None

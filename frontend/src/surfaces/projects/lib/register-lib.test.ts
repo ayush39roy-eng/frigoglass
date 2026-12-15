@@ -91,14 +91,35 @@ describe('register edit session', () => {
     const a = row('a');
     const b = row('b', { actual_start_week: 10 });
     const c = row('c');
-    let d = setDraftField({}, a, 'leader_engineer_id', 'eng-1');
+    let d = setDraftField({}, a, 'leader_engineer_ids', ['eng-1', 'eng-2']);
     d = setDraftField(d, b, 'actual_end_week', 20);
     expect(changedProjectIds(d, [a, b, c])).toEqual(['a', 'b']);
     expect(buildRegisterEditsBody(d, [a, b, c])).toEqual({
       edits: [
-        { project_id: 'a', leader_engineer_id: 'eng-1' },
+        { project_id: 'a', leader_engineer_ids: ['eng-1', 'eng-2'] },
         { project_id: 'b', actual_end_week: 20 },
       ],
+    });
+  });
+
+  it('P66-T04b: the team compares by its entries — the served team (or main leader alone) is no change, a reorder is', () => {
+    const a = row('a', { leader_engineer_id: 'eng-1', leaders: [] });
+    expect(setDraftField({}, a, 'leader_engineer_ids', ['eng-1'])).toEqual({});
+    const t = row('t', {
+      leader_engineer_id: 'eng-1',
+      leaders: [
+        { engineer_id: 'eng-1', name: 'A' },
+        { engineer_id: 'eng-2', name: 'B' },
+      ],
+    });
+    expect(setDraftField({}, t, 'leader_engineer_ids', ['eng-1', 'eng-2'])).toEqual({});
+    const d = setDraftField({}, t, 'leader_engineer_ids', ['eng-2', 'eng-1']);
+    expect(buildRegisterEditsBody(d, [t], {})).toEqual({
+      edits: [{ project_id: 't', leader_engineer_ids: ['eng-2', 'eng-1'], base: { leader_engineer_ids: ['eng-1', 'eng-2'] } }],
+    });
+    expect(buildRegisterEditsBody(setDraftField({}, t, 'leader_engineer_ids', []), [t]).edits[0]).toEqual({
+      project_id: 't',
+      leader_engineer_ids: [],
     });
   });
 
@@ -158,5 +179,23 @@ describe('column prefs storage', () => {
       widths: { x: 640, z: 48 },
     });
     expect(sanitizeColumnPrefs([1, 2])).toEqual({ hidden: [], widths: {} });
+  });
+});
+
+describe('P66-R01: leader-team row errors in the grid', () => {
+  it('every leader-team code reads as in the project form, never the raw server text', async () => {
+    const { registerRowErrorText } = await import('../api/register-edits');
+    const { API_ERROR_MESSAGES } = await import('@/lib/api/error-messages');
+    const { LEADER_TEAM_ERROR_CODES } = await import('@/lib/leader-team');
+    expect(LEADER_TEAM_ERROR_CODES).toEqual(
+      expect.arrayContaining(['LEADER_NOT_IN_CAPACITY_HUB', 'LEADER_CAT_NOT_ALLOWED', 'UNKNOWN_LEADER', 'LEADER_IDS_MISMATCH']),
+    );
+    for (const code of LEADER_TEAM_ERROR_CODES) {
+      const text = registerRowErrorText({ project_id: 'p', code, message: 'Unknown leader_engineer_id' });
+      expect(text).toBe(API_ERROR_MESSAGES[code]);
+      expect(text).not.toMatch(/leader_engineer_ids?|LEADER_/);
+    }
+    expect(API_ERROR_MESSAGES.LEADER_NOT_IN_CAPACITY_HUB).toBe("This engineer is not in the project's hub.");
+    expect(API_ERROR_MESSAGES.LEADER_CAT_NOT_ALLOWED).toBe("This engineer can't lead this project's category.");
   });
 });

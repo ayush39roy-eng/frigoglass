@@ -216,9 +216,11 @@ describe('Projects register — Edit mode (D35-2)', () => {
     await startEdit(user, 'Alpha', 'Beta');
 
     await user.selectOptions(screen.getByRole('combobox', { name: 'Status of Alpha' }), 'On Hold');
-    const leader = screen.getByRole('combobox', { name: 'Design resource (leader) of Alpha' });
-    await within(leader).findByRole('option', { name: 'Maria Kosta' });
-    await user.selectOptions(leader, 'eng-2');
+    // P66-T04b (ADR 0075): the leader cell picks a team; ticking adds after the served leader.
+    await user.click(screen.getByRole('button', { name: /^Leaders of Alpha/ }));
+    const pop = await screen.findByTestId('leader-team-picker-popover');
+    await user.click(await within(pop).findByRole('checkbox', { name: 'Maria Kosta' }));
+    await user.keyboard('{Escape}');
     fireEvent.change(screen.getByLabelText(/^Actual end of Beta/), { target: { value: '2026-03-02' } });
     expect(screen.getByTestId('register-edit-count')).toHaveTextContent('2 projects changed');
 
@@ -230,8 +232,8 @@ describe('Projects register — Edit mode (D35-2)', () => {
         {
           project_id: 'a',
           status: 'On Hold',
-          leader_engineer_id: 'eng-2',
-          base: { status: 'In Development', leader_engineer_id: 'eng-1' },
+          leader_engineer_ids: ['eng-1', 'eng-2'],
+          base: { status: 'In Development', leader_engineer_ids: ['eng-1'] },
         },
         { project_id: 'b', actual_end_week: 10, base: { actual_end_week: null } },
       ],
@@ -359,7 +361,7 @@ describe('Projects register — Edit mode (D35-2)', () => {
     // A Draft row leaves Draft through Submit (ADR 0034): no status select, other fields editable.
     const gamma = rowEl('Gamma');
     expect(within(gamma).queryByRole('combobox', { name: 'Status of Gamma' })).not.toBeInTheDocument();
-    expect(within(gamma).getByRole('combobox', { name: 'Design resource (leader) of Gamma' })).toBeInTheDocument();
+    expect(within(gamma).getByRole('button', { name: /^Leaders of Gamma/ })).toBeInTheDocument();
   });
 
   it('a read-only role gets no Edit button (no row toggle, no toolbar Edit)', () => {
@@ -490,9 +492,11 @@ describe('Projects register — P35-T08 extras', () => {
     await user.click(within(bar).getByTestId('bulk-status-apply'));
     await user.type(within(bar).getByLabelText('Lab time (wk)'), '3.5');
     await user.click(within(bar).getByTestId('bulk-times-apply'));
-    const leader = within(bar).getByLabelText('Design resource (leader)');
-    await waitFor(() => expect(leader).toBeEnabled());
-    await user.selectOptions(leader, 'Unassigned');
+    // P66-T04b: the bulk team picker; "Clear (Unassigned)" stages an empty team on each row.
+    await waitFor(() => expect(within(bar).getByTestId('bulk-leader')).toBeEnabled());
+    await user.click(within(bar).getByTestId('bulk-leader'));
+    await user.click(within(await screen.findByTestId('bulk-leader-popover')).getByRole('button', { name: 'Clear (Unassigned)' }));
+    await user.keyboard('{Escape}');
     await user.click(within(bar).getByTestId('bulk-leader-apply'));
 
     expect(screen.getByRole('combobox', { name: 'Status of Alpha' })).toHaveValue('Commercialized');
@@ -505,15 +509,42 @@ describe('Projects register — P35-T08 extras', () => {
 
     await user.click(screen.getByTestId('register-edit-save'));
     await waitFor(() => expect(saveBody()).toBeDefined());
-    const staged = { status: 'Commercialized', lab_effort_weeks: 3.5, leader_engineer_id: null };
+    const staged = { status: 'Commercialized', lab_effort_weeks: 3.5, leader_engineer_ids: [] };
     // P47: the bulk edit carries a per-row base, as read for each row.
-    const base = { status: 'In Development', lab_effort_weeks: null, leader_engineer_id: 'eng-1' };
+    const base = { status: 'In Development', lab_effort_weeks: null, leader_engineer_ids: ['eng-1'] };
     expect(saveBody(true)).toEqual({
       edits: [
         { project_id: 'a', ...staged, base },
         { project_id: 'c', ...staged, base },
       ],
     });
+  });
+
+  it('P66-T04b: bulk "Set" stages the same ordered team on every ticked row', async () => {
+    const user = userEvent.setup();
+    useDashboardProjects.mockReturnValue(
+      ok([row('a', { project_name: 'Alpha' }), row('b', { project_name: 'Beta' }), row('c', { project_name: 'Gamma' })]),
+    );
+    renderWithProviders(<ProjectsPage />);
+    await startEdit(user, 'Alpha', 'Beta', 'Gamma');
+    await user.click(screen.getByRole('checkbox', { name: 'Select Alpha' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Beta' }));
+    const bar = screen.getByTestId('bulk-edit-bar');
+    expect(within(bar).getByTestId('bulk-leader-apply')).toBeDisabled();
+    await waitFor(() => expect(within(bar).getByTestId('bulk-leader')).toBeEnabled());
+    await user.click(within(bar).getByTestId('bulk-leader'));
+    const pop = await screen.findByTestId('bulk-leader-popover');
+    await user.click(within(pop).getByRole('checkbox', { name: 'Maria Kosta' }));
+    await user.click(within(pop).getByRole('checkbox', { name: 'Nikos Papas' }));
+    await user.keyboard('{Escape}');
+    expect(within(bar).getByTestId('bulk-leader')).toHaveTextContent('Maria Kosta +1');
+    await user.click(within(bar).getByTestId('bulk-leader-apply'));
+    expect(within(rowEl('Alpha')).getByRole('button', { name: /^Leaders of Alpha/ })).toHaveTextContent('Maria Kosta +1');
+
+    await user.click(screen.getByTestId('register-edit-save'));
+    await waitFor(() => expect(saveBody()).toBeDefined());
+    const edit = { leader_engineer_ids: ['eng-2', 'eng-1'], base: { leader_engineer_ids: ['eng-1'] } };
+    expect(saveBody(true)).toEqual({ edits: [{ project_id: 'a', ...edit }, { project_id: 'b', ...edit }] });
   });
 
   it('select-all ticks every editable row shown', async () => {

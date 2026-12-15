@@ -21,6 +21,7 @@ import {
 import type { EngineerOption } from '@/surfaces/registration/api/engineers-api';
 
 import { parseEffortInput, type RegisterDraft } from '../lib/register-edit';
+import { LeaderTeamPicker } from './leader-team-picker';
 import { EDIT_INPUT } from './register-edit-cells';
 
 /**
@@ -42,7 +43,6 @@ export function prioritySkippedText(count: number): string {
 }
 
 const NO_CHANGE = '__no_change__';
-const UNASSIGNED = '__unassigned__';
 
 export function BulkEditBar({
   selectedCount,
@@ -74,7 +74,8 @@ export function BulkEditBar({
   onClearSelection: () => void;
 }): React.JSX.Element {
   const ids = React.useId();
-  const [leader, setLeader] = React.useState(NO_CHANGE);
+  // P66-T04b: null = nothing chosen; [] = Unassigned; else the team in order.
+  const [team, setTeam] = React.useState<string[] | null>(null);
   const [status, setStatus] = React.useState<string>(NO_CHANGE);
   const superAdmin = useIsSuperAdmin();
   const [design, setDesign] = React.useState('');
@@ -119,33 +120,35 @@ export function BulkEditBar({
       </span>
 
       <div className="flex items-end gap-1.5">
-        <label htmlFor={`${ids}-leader`} className="flex flex-col gap-0.5 text-2xs font-semibold text-text-muted">
-          Design resource (leader)
-          <select
-            id={`${ids}-leader`}
-            className={cn(EDIT_INPUT, 'w-44')}
-            value={leader}
-            disabled={leaderOptions === null}
-            title={leaderNote ?? undefined}
-            onChange={(e) => setLeader(e.currentTarget.value)}
-            data-testid="bulk-leader"
-          >
-            <option value={NO_CHANGE}>Choose…</option>
-            <option value={UNASSIGNED}>Unassigned</option>
-            {(leaderOptions ?? []).map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        {/* P66-T04b (ADR 0075): the same team is staged on every ticked row. */}
+        <div className="flex flex-col gap-0.5 text-2xs font-semibold text-text-muted" title={leaderNote ?? undefined}>
+          <span id={`${ids}-leader-label`} aria-hidden="true">
+            Design resource (leaders)
+          </span>
+          {leaderOptions === null ? (
+            <button type="button" disabled className={cn(EDIT_INPUT, 'w-44 text-left')} aria-label="Leaders of the ticked rows" data-testid="bulk-leader">
+              Choose…
+            </button>
+          ) : (
+            <LeaderTeamPicker
+              value={team}
+              onChange={setTeam}
+              options={leaderOptions}
+              loading={false}
+              served={[]}
+              label="the ticked rows"
+              testId="bulk-leader"
+              className="w-44 p-0"
+            />
+          )}
+        </div>
         <Button
           type="button"
           variant="secondary"
           size="sm"
           className="h-7"
-          disabled={leader === NO_CHANGE || leaderOptions === null}
-          onClick={() => apply({ leader_engineer_id: leader === UNASSIGNED ? null : leader }, 'Design resource')}
+          disabled={team === null || leaderOptions === null}
+          onClick={() => apply({ leader_engineer_ids: [...(team ?? [])] }, 'Design resource')}
           data-testid="bulk-leader-apply"
         >
           Set

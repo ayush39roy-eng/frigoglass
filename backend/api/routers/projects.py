@@ -1632,6 +1632,9 @@ async def save_register_edits(
         for e in edits
         if "leader_engineer_id" in e.model_fields_set and e.leader_engineer_id is not None
     }
+    # P66-T03b (ADR 0075 R66-3): every member of a written leader team.
+    for e in edits:
+        leader_ids.update(e.leader_engineer_ids or ())
     status_edit_ids = [e.project_id for e in edits if "status" in e.model_fields_set]
     if status_edit_ids:
         leader_ids.update(

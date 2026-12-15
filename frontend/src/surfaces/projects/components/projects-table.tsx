@@ -20,6 +20,7 @@ import { VipToggle } from '@/components/shared/vip-toggle';
 import { categoricalRankSoftBg, categoricalRankText, categoryRank } from '@/lib/categorical-palette';
 import type { Hub } from '@/lib/api/reference';
 import { formatInteger } from '@/lib/format';
+import { LEADER_TEAM_ERROR_CODES, type LeaderTeamMember } from '@/lib/leader-team';
 import { rowPriorityNotApplicable } from '@/lib/priority-applicability';
 import { queryKeys } from '@/lib/query-keys';
 import { cn } from '@/lib/utils';
@@ -58,7 +59,8 @@ import {
   WeekDateInput,
   WeekValue,
 } from './register-edit-cells';
-import { RegisterLeaderName, RegisterLeaderSelect } from './register-leader-cell';
+import { LeaderTeamPicker } from './leader-team-picker';
+import { RegisterLeaderName } from './register-leader-cell';
 import { StepChips, type StepChipState } from './step-chips';
 
 /**
@@ -206,7 +208,15 @@ const ERROR_CELL: Record<string, readonly EditableField[]> = {
   UNKNOWN_STEP: ['current_step_code'],
   STEP_NOT_APPLICABLE: ['current_step_code'],
   INCONSISTENT_PROGRESS: ['current_step_code'],
+  // P66-T04b / P66-R01 (R66-2): every leader-team refusal marks the Leader cell.
+  ...Object.fromEntries(LEADER_TEAM_ERROR_CODES.map((c) => [c, ['leader_engineer_ids'] as EditableField[]])),
 };
+
+/** P66-T04b: the served team of a row (the main leader alone when no rows are served). */
+function servedTeam(row: ProjectFilterRow): LeaderTeamMember[] {
+  if (row.leaders && row.leaders.length > 0) return row.leaders;
+  return row.leader_engineer_id === null ? [] : [{ engineer_id: row.leader_engineer_id, name: row.leader_name }];
+}
 
 function errorOn(errors: readonly RegisterEditError[] | undefined, field: EditableField): boolean {
   return (errors ?? []).some((e) => ERROR_CELL[e.code]?.includes(field));
@@ -624,38 +634,41 @@ export function ProjectsTable({
         cell: (row) => {
           if (edit && inEdit(row)) {
             const leader = edit.leaderOptions(row);
-            const value = edit.values(row).leader_engineer_id;
+            const value = edit.values(row).leader_engineer_ids;
+            // P66-T04b (ADR 0075): the whole team, picked in order (first = main).
             return (
               <span className="flex min-w-0 flex-col gap-0.5">
-                <RegisterLeaderSelect
-                  team={row.leaders ?? []}
+                <LeaderTeamPicker
                   value={value}
-                  servedId={row.leader_engineer_id}
-                  servedName={row.leader_name}
+                  served={servedTeam(row)}
                   options={leader.options}
                   loading={leader.loading}
-                  changed={edit.changed(row, 'leader_engineer_id')}
+                  changed={edit.changed(row, 'leader_engineer_ids')}
+                  invalid={errorOn(edit.rowErrors[row.project_id], 'leader_engineer_ids')}
                   label={row.project_name}
-                  onChange={(next) => edit.onField(row, 'leader_engineer_id', next)}
+                  onChange={(next) => edit.onField(row, 'leader_engineer_ids', next)}
                 />
-                {value === null ? <UnassignedFlag /> : null}
+                {value.length === 0 ? <UnassignedFlag /> : null}
               </span>
             );
           }
-          if (edit && pending(row, 'leader_engineer_id')) {
-            const id = edit.values(row).leader_engineer_id;
-            const name = id === null ? null : (edit.leaderOptions(row).options?.find((e) => e.id === id)?.name ?? 'Changed');
-            return name === null ? (
+          if (edit && pending(row, 'leader_engineer_ids')) {
+            const team = edit.values(row).leader_engineer_ids;
+            const options = edit.leaderOptions(row).options;
+            const members = team.map((id) => ({
+              engineer_id: id,
+              name: options?.find((e) => e.id === id)?.name ?? servedTeam(row).find((m) => m.engineer_id === id)?.name ?? 'Changed',
+            }));
+            return team.length === 0 ? (
               <Pending on>
                 <UnassignedFlag />
               </Pending>
             ) : (
               <Pending on>
-                <span className="truncate text-xs font-medium text-text">{name}</span>
+                <RegisterLeaderName name={members[0]?.name ?? 'Changed'} team={members} />
               </Pending>
             );
           }
-          // P66 (ADR 0075): "Main +2", the whole team on hover.
           return row.leader_name ? (
             <RegisterLeaderName name={row.leader_name} team={row.leaders ?? []} />
           ) : row.leader_engineer_id ? (

@@ -93,7 +93,16 @@ export function addLeader(ids: readonly string[], id: string): string[] {
 }
 
 /** R66-2: the 422 codes of a refused team, shown on the Leaders field. */
-export const LEADER_TEAM_ERROR_CODES = ['LEADER_DUPLICATE', 'LEADER_TEAM_TOO_LARGE', 'LEADER_INACTIVE'] as const;
+export const LEADER_TEAM_ERROR_CODES = [
+  'LEADER_DUPLICATE',
+  'LEADER_TEAM_TOO_LARGE',
+  'LEADER_INACTIVE',
+  // P66-R01: the other team refusals the backend sends (`services/project_leaders.py`).
+  'LEADER_NOT_IN_CAPACITY_HUB',
+  'LEADER_CAT_NOT_ALLOWED',
+  'UNKNOWN_LEADER',
+  'LEADER_IDS_MISMATCH',
+] as const;
 
 export function isLeaderTeamError(code: string | null | undefined): boolean {
   return typeof code === 'string' && (LEADER_TEAM_ERROR_CODES as readonly string[]).includes(code);

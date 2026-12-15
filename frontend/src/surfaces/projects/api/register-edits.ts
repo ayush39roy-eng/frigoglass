@@ -11,6 +11,8 @@
 
 import { ApiError, apiGet, apiSend, type ApiRequestOptions } from '@/lib/api/client';
 import type { EditBase } from '@/lib/api/edit-conflict';
+import { API_ERROR_MESSAGES } from '@/lib/api/error-messages';
+import { LEADER_TEAM_ERROR_CODES } from '@/lib/leader-team';
 import type { RecalcStatus } from '@/lib/api/priority-move';
 import type { Id, WeekNumber } from '@/types/common';
 import type {
@@ -36,7 +38,13 @@ export interface StepExclusionEdit {
 export interface RegisterEditPatch {
   project_id: Id;
   status?: ProjectStatus | null;
+  /** One leader only: a team of exactly this engineer (R66-3). The grid sends
+   *  `leader_engineer_ids` instead. */
   leader_engineer_id?: Id | null;
+  /** P66-T04b (ADR 0075, R66-1…R66-3): the whole leader team, ordered; the
+   *  first is the main leader; [] = no leader. Same rules and 422s as the
+   *  PATCH (`LEADER_DUPLICATE` / `LEADER_TEAM_TOO_LARGE` / `LEADER_INACTIVE`). */
+  leader_engineer_ids?: Id[];
   actual_start_week?: WeekNumber | null;
   actual_end_week?: WeekNumber | null;
   /** Design / lab time figure (ADR 0041), ≥ 0, 2 dp. `null` = "↺ reset". */
@@ -207,6 +215,9 @@ const ROW_ERROR_COPY: Record<string, string> = {
   INCONSISTENT_PROGRESS: 'The recorded weeks of the steps do not allow this current step.',
   // P59: priority in the batch (ADR 0067).
   PRIORITY_NOT_APPLICABLE: 'The project is Commercialized or Cancelled: a priority does not apply.',
+  // P66-T04b / P66-R01 (ADR 0075, R66-2): the leader team, worded as in the
+  // project form (one source: `API_ERROR_MESSAGES`).
+  ...Object.fromEntries(LEADER_TEAM_ERROR_CODES.map((c) => [c, API_ERROR_MESSAGES[c] ?? c])),
 };
 
 /** Codes whose server message is more precise than the fixed copy (it names

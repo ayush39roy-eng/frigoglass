@@ -832,3 +832,114 @@ def test_p75a_migration_converts_and_up_down_up() -> None:
         r = run_alembic(["upgrade", "head"], url)
         assert r.returncode == 0, r.stderr
         assert q(url, "SELECT version_num FROM alembic_version") == "p75a_leader_team"
+
+
+# --- P66-T03b: the register grid's batch (`POST /projects/register-edits`) ------------
+
+
+async def _batch(client, *edits: dict[str, Any]):
+    return await client.post("/projects/register-edits", json={"edits": list(edits)})
+
+
+async def test_register_batch_writes_team_audit_history_and_recalc(db_session, dispatch) -> None:
+    w = await _world(db_session)
+    await _act_as(db_session, RoleName.ADMIN)
+    async with _client(db_session) as client:
+        r = await _batch(client, {
+            "project_id": str(w.project.id),
+            "leader_engineer_ids": _ids(w.nikos, w.elena),
+            "base": {"leader_engineer_ids": _ids(w.elena)},
+        })
+    assert r.status_code == 200, r.text
+    assert await _team_rows(db_session, w.project.id) == [(0, w.nikos.id), (1, w.elena.id)]
+    project = await _fresh(db_session, w.project.id)
+    assert project.leader_engineer_id == w.nikos.id and project.schedule_stale is True
+    assert await _count(
+        db_session, ProjectLeaderHistory, ProjectLeaderHistory.project_id == w.project.id,
+        ProjectLeaderHistory.new_engineer_id == w.nikos.id,
+        ProjectLeaderHistory.cause == "register_edit",
+    ) == 1
+    audits = (
+        await db_session.execute(select(AuditLogEntry).where(
+            AuditLogEntry.entity_id == str(w.project.id),
+            AuditLogEntry.action == "project.update",
+        ))
+    ).scalars().all()
+    assert any(
+        (a.after_state or {}).get("leader_engineer_ids") == _ids(w.nikos, w.elena)
+        for a in audits
+    )
+    assert len(dispatch) == 1  # the batch's one recalculation
+
+
+@pytest.mark.parametrize(
+    ("make_edit", "code"),
+    [
+        (lambda w: {"leader_engineer_ids": _ids(w.elena, w.elena)}, "LEADER_DUPLICATE"),
+        (lambda w: {"leader_engineer_ids": [str(uuid.uuid4()) for _ in range(9)]},
+         "LEADER_TEAM_TOO_LARGE"),
+        (lambda w: {"leader_engineer_ids": _ids(w.nikos, w.elena),
+                    "leader_engineer_id": str(w.elena.id)}, "LEADER_IDS_MISMATCH"),
+        (lambda w: {"leader_engineer_ids": _ids(w.elena, w.only_a)}, "LEADER_CAT_NOT_ALLOWED"),
+    ],
+)
+async def test_register_batch_team_errors_are_row_errors(db_session, make_edit, code) -> None:
+    w = await _world(db_session)
+    pid = w.project.id
+    edit = {"project_id": str(pid), **make_edit(w)}
+    await _act_as(db_session, RoleName.ADMIN)
+    async with _client(db_session) as client:
+        r = await _batch(client, edit)
+    assert r.status_code == 422, r.text
+    assert r.json()["code"] == "REGISTER_EDITS_INVALID"
+    [err] = r.json()["detail"]["errors"]
+    assert err["project_id"] == str(pid) and err["code"] == code
+    assert await _team_rows(db_session, pid) == []
+
+
+async def test_register_batch_null_team_is_a_validation_error(db_session) -> None:
+    w = await _world(db_session)
+    pid = w.project.id
+    await _act_as(db_session, RoleName.ADMIN)
+    async with _client(db_session) as client:
+        r = await _batch(client, {"project_id": str(pid), "leader_engineer_ids": None})
+    assert r.status_code == 422, r.text
+    assert await _team_rows(db_session, pid) == []
+
+
+async def test_register_batch_refuses_cross_hub_injection(db_session) -> None:
+    """A Hub Planner of R&D-Greece can neither put an India engineer on a
+    Greece project's team nor write the team of an India project."""
+
+    w = await _world(db_session)
+    india_project = await make_project(
+        db_session, w.india, leader=w.ravi, name="India", category=ProjectCategory.C,
+        priority=ProjectPriority.P2,
+    )
+    pid, india_id = w.project.id, india_project.id
+    inject_edit = {"project_id": str(pid), "leader_engineer_ids": _ids(w.elena, w.ravi)}
+    foreign_edit = {"project_id": str(india_id), "leader_engineer_ids": _ids(w.ravi, w.elena)}
+    await _act_as(db_session, RoleName.HUB_PLANNER, hub_ids=[w.hub.id])
+    async with _client(db_session) as client:
+        inject = await _batch(client, inject_edit)
+        foreign = await _batch(client, foreign_edit)
+    assert inject.status_code == 422, inject.text
+    assert inject.json()["detail"]["errors"][0]["code"] == "LEADER_NOT_IN_CAPACITY_HUB"
+    assert foreign.status_code == 403, foreign.text
+    assert foreign.json()["detail"]["errors"][0]["code"] == "FORBIDDEN_PROJECT"
+    assert await _team_rows(db_session, pid) == []
+    assert await _team_rows(db_session, india_id) == []
+
+
+async def test_register_batch_stale_team_base_conflicts(db_session) -> None:
+    w = await _world(db_session)
+    await _act_as(db_session, RoleName.ADMIN)
+    async with _client(db_session) as client:
+        await _patch(client, w.project.id, {"leader_engineer_ids": _ids(w.nikos, w.elena)})
+        r = await _batch(client, {
+            "project_id": str(w.project.id),
+            "leader_engineer_ids": _ids(w.elena, w.nikos, w.maria),
+            "base": {"leader_engineer_ids": _ids(w.elena, w.nikos)},
+        })
+    assert r.status_code == 409, r.text
+    assert [c["field"] for c in r.json()["conflicts"]] == ["leader_engineer_ids"]

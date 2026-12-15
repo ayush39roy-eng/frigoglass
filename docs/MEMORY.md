@@ -48603,3 +48603,139 @@ Fixes from "[2026-11-23] QA — urgent end-to-end What-if planner test". Not com
   - (e) **p75a writes no `project_leader_history` row** when the main leader changes (case c). This is documented in the T03 entry and recorded in the audit row. Add one sentence to R66-11.
   - (f) **Hosted data.** p75a converts the Render rows on deploy. This was owner-sanctioned in P66-T01 / ADR 0075 §5. Tell the owner before the deploy, per the never-overwrite-hosted-data rule.
 - **Verdict:** the workflow-auditor leg of P66-T05 is **PASS**. The CP-SAT condition (OQ #10) carries forward.
+
+## 2026-12-15 — P66-T04b (frontend-builder): leader team in the Projects register grid (ADR 0075)
+
+- Owner: "several leaders in the register grid, like the other fields". Orchestrator follow-up to P66-T04.
+- **New component:** `surfaces/projects/components/leader-team-picker.tsx`, a compact popover picker.
+  - Trigger: "Main +N"; "Unassigned" when empty; "Choose…" when nothing is chosen in the bulk bar. Accessible name: "Leaders of <project>: A (main), B".
+  - Popover: one checkbox per engineer from the same served `GET /engineers?hub_id=` list (the row's draft hub). Ticking appends, so the pick order is kept. The first pick is "Main", and "Make main" moves another member to the front.
+  - At most 8: unticked engineers are disabled at 8. A served member the list no longer holds stays listed so it can be unticked. "Clear (Unassigned)" empties the team.
+  - Keyboard: Radix Popover (Enter opens, Space ticks, Escape returns focus to the trigger).
+- **Grid model** (`lib/register-edit.ts`):
+  - The editable field `leader_engineer_id` became `leader_engineer_ids: string[]`. Its served value is `servedLeaderIds(row)`.
+  - `changedFields` compares the list by its entries, so an unchanged team is never sent.
+  - The batch row patch sends `leader_engineer_ids`, and `base` holds the served id list.
+  - `RegisterEditPatch.leader_engineer_ids?` was added; `leader_engineer_id?` is kept.
+  - Row-error copy and cell placement now cover `LEADER_DUPLICATE`, `LEADER_TEAM_TOO_LARGE` and `LEADER_INACTIVE`.
+- **Removed:**
+  - The P66-T04 lock on teams of 2 or more (`RegisterLeaderSelect`, `LEADER_TEAM_LOCK_HINT`).
+  - The single `LeaderSelect` in `register-edit-cells.tsx`, which is now unused.
+- **Unchanged:** the read cell is still "Main +2" (`RegisterLeaderName`). A pending row shows the staged team the same way.
+- **Bulk bar:** "Design resource (leaders)" uses the same picker, over the ticked rows' common engineer list. "Set" stages the same ordered team on every ticked row; an empty team means Unassigned.
+- **Tests:**
+  - New `leader-team-picker.p66.test.tsx` (5): order, Make main, untick, clear, keyboard, the cap of 8, an off-list member, and all-impact axe closed and open.
+  - `register-lib.test.ts`: team comparison and base.
+  - `ProjectsPage.register-edit.test.tsx`: the inline pick sends `leader_engineer_ids: ['eng-1','eng-2']` with base `['eng-1']`. Bulk Clear sends `[]`. New bulk test: the same team `['eng-2','eng-1']` is staged on two rows.
+  - `register-leader-cell.p66.test.tsx` is trimmed to the read cell.
+- **Backend dependency:** the batch `leader_engineer_ids` field is being added by the backend-builder, with the same semantics as the PATCH.
+- **Checks:** tsc clean; eslint 0 errors. No commit.
+- **Test-run note:** a first run overlapped another session's test run. It timed out about 14 unrelated tests (500–1000 s each); they pass when rerun.
+
+## [2026-12-15] P66 gate — qa-inspector: **FAIL** (one frontend defect, remediation P66-R01; everything else green)
+
+Scope: commits da43173 + dcc5f6d on f4fb47d (ADR 0075, R66-1…R66-11, I71).
+
+- **Backend full pytest:** 4384 passed, 2 failed. Both failures are known and not P66:
+  - `test_migrations::test_migration_up_down_up_down_cycle` (stale table count);
+  - `test_p20_fte_followups::test_gantt_step_row_contract` (`pin_lapsed` / `pin_clearable`).
+  - p15 / p21 passed on this run.
+  - Coverage 96.67% (gate 70%). `services/project_leaders.py` 95%, `services/run_row_leaders.py` 89%, `api/routers/projects.py` 93%.
+- **Scheduling suite** (`pytest -c pytest-scheduling.ini`): 1093 passed. Coverage 95.80% (gate 85%): `leaders.py` 97%, `greedy.py` 95%, `invariants.py` 94%. The goldens are green.
+- **Frontend:**
+  - tsc: clean.
+  - eslint: 0 errors, 21 pre-existing warnings.
+  - vitest: 2733 passed, 4 expected-fail (new, see below), 1 failed. The failure is the known `app.test` "navigates to the Project Execution Timeline".
+  - Coverage overall: lines 91.15%, statements 89.08%, branches 81.08%.
+  - P66 files:
+    - `lib/leader-team.ts` 100%
+    - `leaders-field.tsx` 95%
+    - `project-form.tsx` 97.8%
+    - `register-leader-cell.tsx` 100%
+    - `step-row-text.ts` 100%
+    - `identity-patch.ts` 100%
+    - `details-panel.tsx` 100% lines
+    - `registration-drawer.tsx` 92.2%
+- **Axe** on the Leaders field: 0 violations at every impact, with color-contrast and region off as usual. Checked in `leaders-field.p66.test.tsx` for a team of three, the error state and the empty state. Also 0 in `ProjectsPage.register-popup.test.tsx` P66 axe.
+- **Contract** (`test_openapi_frontend_contract.py`): 276 passed.
+  - `GanttLeaderTeamMember` ↔ `LeaderRef` is exact.
+  - `ProjectCreateRequest` (`leader_engineer_ids`) and `ProjectRead.leaders` are exact.
+  - Pending, not read by the frontend so not a failure: `PriorityMatrixRow.leaders` and `GanttProjectRow.leaders`.
+  - Manual end-to-end check: the form sends `leader_engineer_ids` only, never `leader_engineer_id`. The PATCH `base.leader_engineer_ids` is the served ordered id list (`withServedLeaderIds`) in both base-carrying paths (`registration-drawer.tsx:430`, `details-panel.tsx:83`). A hub picked in the same Save moves into the same PATCH; a backend test confirms the target hub is the one checked. `leaders` and `GanttStepRow.leader_team` are read with a `name` null fallback.
+- **Migration p75a:**
+  - `alembic heads` returns a single head, `p75a_leader_team`.
+  - Up / down / up with real p74a rows is green (`test_p66_leader_team.py::test_p75a_migration_converts_and_up_down_up`).
+  - New: run rows' `leader_segments` / `no_leader` survive p75a byte-identical, and `leader_team` is NULL (I14). They also survive a down / up.
+- **FAIL — P66-R01 (frontend; the frontend-builder owns it):** `ProjectForm` does not handle four 422 codes the backend returns for the team.
+  - The codes: `LEADER_NOT_IN_CAPACITY_HUB`, `LEADER_CAT_NOT_ALLOWED`, `UNKNOWN_LEADER` and `LEADER_IDS_MISMATCH`.
+  - `frontend/src/lib/leader-team.ts:96` (`LEADER_TEAM_ERROR_CODES`) lists only DUPLICATE / TOO_LARGE / INACTIVE, and `frontend/src/lib/api/error-messages.ts:78-80` has no copy for the four.
+  - So `project-form.tsx:478` is skipped and `project-form.tsx:494` → `apiErrorMessage` → `flattenDetail` shows the raw path. Example banners:
+    - "leader_engineer_ids.2: Unknown leader_engineer_id"
+    - "leader_engineer_ids.2: This engineer is not allowed to lead this project's category."
+  - The Leaders field is not marked `aria-invalid`.
+  - There is no crash and the form stays open, so it meets the "no crash" bar but not "sensible message".
+  - `LEADER_CAT_NOT_ALLOWED` is reachable in normal use: the picker (`frontend/src/surfaces/registration/api/engineers-api.ts:39`, `GET /engineers?hub_id=`) has no category filter. Since P66 it applies to single-leader writes too (see observations).
+  - Fix: add the four codes to `LEADER_TEAM_ERROR_CODES` and give them copy in `API_ERROR_MESSAGES`. For example, UNKNOWN_LEADER → "That engineer no longer exists. Choose another leader." Optionally filter the picker by the category predicate.
+  - Pinned by `leaders-field.p66-gate.test.tsx`: four `it.fails` cases that turn red when fixed. Move them into the passing `it.each` then.
+- **Observations for workflow-auditor (not blocking qa):**
+  - (a) The single-field `leader_engineer_id` write is now refused by R66-2 member checks: 422 `LEADER_NOT_IN_CAPACITY_HUB` / `LEADER_CAT_NOT_ALLOWED` on PATCH, the register batch and bulk edit. Before P66 only UNKNOWN/INACTIVE applied (`engineer_status.check_leader_write`). R66-2 says "same checks as today's single leader", but there was no hub or category check before. The register batch row error carries the readable server message, which is pinned.
+  - (b) `PATCH hub_id` that keeps a stored team does not re-check kept members (`services/project_leaders.py:269`). This was probed: moving a Greece team project to India returns 200 with the Greece team kept. This matches R38-4 / pre-P66 single-leader behaviour, but R66-2 reads "every member must pass".
+- **Tests added:**
+  - `backend/tests/test_p66_qa_gate.py` (7, all pass):
+    - single-field write member checks on PATCH plus the register batch, with the readable message;
+    - the register batch re-sending the main leader keeps the team;
+    - create refuses an out-of-hub / not-allowed member and writes nothing;
+    - team plus hub in one PATCH checks the target hub;
+    - p75a I14 run-row preservation, with an up / down / up.
+  - `frontend/src/surfaces/registration/components/leaders-field.p66-gate.test.tsx`: 10 pass plus 4 expected-fail. Every backend leader 422, with the real detail shape: no crash, the form stays open, a message is shown; readable and field marked for the three handled codes.
+  - ruff, ruff format and eslint are clean on both files.
+- No commit.
+
+## [2026-12-15] P66-T03b — register grid writes the leader team (backend-builder; not committed)
+- **Change:**
+  - `RegisterEditPatch.leader_engineer_ids: list[UUID]` for `POST /projects/register-edits`. It is ordered, the first is the main leader, and `[]` = no leader. Payload cap 100. A key that is not sent changes nothing.
+  - It is **not nullable**: `null` is a validation 422 for the whole request. The frontend mirror (`register-edits.ts`, `Id[]`) already declares it without `null`, and the exact contract row requires that.
+  - It goes through the same `stage_project_update` as the PATCH, so it gets the same:
+    - checks: R66-2 / R66-3, `LEADER_TEAM_TOO_LARGE`, `LEADER_DUPLICATE`, `LEADER_IDS_MISMATCH`, `UNKNOWN_LEADER`, `LEADER_INACTIVE`, `LEADER_NOT_IN_CAPACITY_HUB`, `LEADER_CAT_NOT_ALLOWED`. Each comes back as that row's error in 422 `REGISTER_EDITS_INVALID`.
+    - ordered `base.leader_engineer_ids` check (409 `EDIT_CONFLICT`);
+    - `project.update` audit (old / new team);
+    - history with `cause = register_edit`;
+    - `schedule_stale` and the batch's single recalculation.
+  - The batch now locks every team member `FOR SHARE` together with the other leader ids, before the project row locks (R38-5 order).
+- **Tests** (`tests/test_p66_leader_team.py`, +8):
+  - a batch write with base, rows, history, audit and one dispatch;
+  - four row-error codes;
+  - null rejected;
+  - cross-hub injection: a Greece Hub Planner adding an India engineer gets `LEADER_NOT_IN_CAPACITY_HUB`; writing an India project's team gets 403 `FORBIDDEN_PROJECT`; nothing is written in either case;
+  - a stale team `base` gives a 409.
+- **Verify:**
+  - P66 + OpenAPI contract: 316 passed.
+  - p35 register suites, p38, p47 / p59, and the P64 / P65 QA gate: 150 passed. The one failure was `test_p35a_up_down_up`, a container-start timeout; it passed on rerun.
+
+## 2026-12-15 — P66-R01 (frontend-builder): the four unhandled leader-team 422s (P66 gate FAIL, qa-inspector)
+
+- **Error codes added:** `LEADER_TEAM_ERROR_CODES` (`frontend/src/lib/leader-team.ts`) now also holds `LEADER_NOT_IN_CAPACITY_HUB`, `LEADER_CAT_NOT_ALLOWED`, `UNKNOWN_LEADER` and `LEADER_IDS_MISMATCH`.
+- **Messages:** each has a plain message in `API_ERROR_MESSAGES`:
+  - "This engineer is not in the project's hub."
+  - "This engineer can't lead this project's category."
+  - "That engineer no longer exists. Reload the page and choose again."
+  - "The main leader and the team don't match. Reload the page and try again."
+- **In ProjectForm:** these codes now land on the Leaders field (`aria-invalid` and a readable alert), like the other three. No raw `leader_engineer_ids.2: …` text is shown.
+- **In the register grid:** `ROW_ERROR_COPY` (`surfaces/projects/api/register-edits.ts`) and the Leader cell's error mapping (`projects-table.tsx`) are now built from `LEADER_TEAM_ERROR_CODES` and `API_ERROR_MESSAGES`. The form and the grid therefore always show the same wording for all seven codes.
+- **Tests:**
+  - `leaders-field.p66-gate.test.tsx`: the four `it.fails` cases moved into the passing `it.each`, which now covers 7 codes.
+  - `register-lib.test.ts`: a new test checks that every leader-team row error reads as `API_ERROR_MESSAGES` and never as the raw server text.
+- **Category filtering of the pickers: NOT done, and this was a deliberate choice.**
+  - `GET /engineers` does serve `allowed_categories`, but the frontend `EngineerOption` type does not model it.
+  - The eligibility rule is the scheduler's `greedy._cat_not_allowed`. It has an OEM-hub branch (the generic "OEM" marker, or the project's own OEM-workflow category from the category catalogue) and uses capacity-hub resolution.
+  - Re-implementing that in the browser would be a second copy of scheduling business logic (frontend rule "no business logic"; I9).
+  - **Proposed backend change:** a server-side filter on the engineers list, e.g. `GET /engineers?hub_id=…&lead_category=…` (or `?eligible_for_project=<id>`), using `_member_cat_not_allowed`. The pickers would then just pass the project's category.
+  - Until then, the server's `LEADER_CAT_NOT_ALLOWED` is shown readably on the field and the cell.
+- **Checks:** tsc clean; eslint 0 errors. No commit.
+
+## [2026-12-15] P66-R01 re-check (orchestrator): the qa-inspector FAIL is resolved
+- **What was fixed:** the four leader 422 codes are now mapped in the Edit form and the grid (P66-R01 entry).
+- **Re-run of the gate cases:** `leaders-field.p66-gate.test.tsx` covers all 7 codes and passes, as do the `leader-team-picker` and register-edit tests: 51 passed. tsc is clean.
+- **Status:** P66 gate = qa PASS (after R01), workflow-auditor PASS, security-auditor PASS. Combined result: PASS.
+- **Not done:** category filtering of the leader pickers. It needs a server-side eligible-engineers filter; logged as P66-F01.
+- **Carried forward:** the security L-1 / QA note (kept members are not re-checked on a hub or category change) and CP-SAT OQ #10.

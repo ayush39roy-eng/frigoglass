@@ -13,7 +13,6 @@ import { useSessionStore } from '@/stores/session';
 import { cn } from '@/lib/utils';
 import { UI_PROJECT_STATUSES, type ProjectStatus } from '@/types/enums';
 
-import type { EngineerOption } from '@/surfaces/registration/api/engineers-api';
 
 import type { RegisterStep } from '../api/register-edits';
 import { dateInputToPlanWeek, planDateBounds, planWeekToDateInput } from '../lib/plan-week-date';
@@ -273,64 +272,6 @@ export function StatusMismatchMark({
     <span className={cn('inline-flex p-0.5', STATUS_MISMATCH)} title={text} data-status-mismatch="true" data-testid="status-mismatch">
       {children}
       <span className="sr-only">{` (${text})`}</span>
-    </span>
-  );
-}
-
-const UNASSIGNED = '';
-
-/** Edit mode: the design resource (project leader), from the served
- *  `GET /engineers?hub_id=` list of the row's hub. */
-export function LeaderSelect({
-  value,
-  servedId,
-  servedName,
-  options,
-  loading,
-  changed,
-  label,
-  invalid = false,
-  lockedReason = null,
-  onChange,
-}: {
-  value: string | null;
-  servedId: string | null;
-  servedName: string | null;
-  options: readonly EngineerOption[] | undefined;
-  loading: boolean;
-  changed: boolean;
-  label: string;
-  invalid?: boolean;
-  /** P66 (ADR 0075): why the single leader cannot change here (a team of
-   *  2 or more is edited in the project's Edit form); the select is then disabled. */
-  lockedReason?: string | null;
-  onChange: (next: string | null) => void;
-}): React.JSX.Element {
-  const list = options ?? [];
-  // The served leader stays selectable even if the list does not carry it.
-  const servedMissing = servedId !== null && !list.some((e) => e.id === servedId);
-  return (
-    <span className={cn('flex min-w-0 p-0.5', changed && CHANGED)}>
-      <NativeSelect
-        wrapperClassName="w-full"
-        value={value ?? UNASSIGNED}
-        aria-label={`Design resource (leader) of ${label}`}
-        aria-invalid={invalid ? true : undefined}
-        aria-busy={loading ? true : undefined}
-        disabled={lockedReason !== null}
-        title={lockedReason ?? undefined}
-        data-changed={changed ? 'true' : undefined}
-        data-testid="leader-select"
-        onChange={(e) => onChange(e.currentTarget.value === UNASSIGNED ? null : e.currentTarget.value)}
-      >
-        <option value={UNASSIGNED}>Unassigned</option>
-        {servedMissing ? <option value={servedId}>{servedName ?? 'Current leader (name unavailable)'}</option> : null}
-        {list.map((e) => (
-          <option key={e.id} value={e.id}>
-            {e.name}
-          </option>
-        ))}
-      </NativeSelect>
     </span>
   );
 }

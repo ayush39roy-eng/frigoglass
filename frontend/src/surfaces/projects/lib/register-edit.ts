@@ -10,6 +10,7 @@
  * `*_weeks_calculated`, and the server re-splits a figure (I9, D35-1).
  */
 
+import { servedLeaderIds } from '@/lib/leader-team';
 import { rowPriorityNotApplicable } from '@/lib/priority-applicability';
 import { snapshotBase, type BaseSnapshots, type EditBase } from '@/lib/api/edit-conflict';
 import type { ProjectCategory, ProjectPriority, ProjectStatus, ProjectType } from '@/types/enums';
@@ -30,7 +31,8 @@ import type { RegisterEditPatch, RegisterEditsRequest } from '../api/register-ed
 export const EDITABLE_FIELDS = [
   'status',
   'hub_id',
-  'leader_engineer_id',
+  // P66-T04b (ADR 0075): the whole leader team, in order (first = main).
+  'leader_engineer_ids',
   'actual_start_week',
   'actual_end_week',
   'design_effort_weeks',
@@ -47,7 +49,8 @@ export type EditableField = (typeof EDITABLE_FIELDS)[number];
 export interface RegisterValues {
   status: ProjectStatus;
   hub_id: string | null;
-  leader_engineer_id: string | null;
+  /** P66-T04b: the leader team, ordered; [] = Unassigned. */
+  leader_engineer_ids: string[];
   actual_start_week: number | null;
   actual_end_week: number | null;
   design_effort_weeks: number | null;
@@ -78,12 +81,18 @@ export type RegisterRow = ProjectFilterRow & {
   step_order?: readonly string[];
 };
 
+/** Scalars by identity; the leader team (an ordered list) by its entries. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => v === b[i]);
+  return a === b;
+}
+
 /** The served values of the editable fields. */
 export function baseValues(row: RegisterRow): RegisterValues {
   return {
     status: row.status,
     hub_id: row.hub_id ?? null,
-    leader_engineer_id: row.leader_engineer_id,
+    leader_engineer_ids: servedLeaderIds(row),
     actual_start_week: row.actual_start_week,
     actual_end_week: row.actual_end_week,
     design_effort_weeks: row.design_effort_weeks,
@@ -109,7 +118,7 @@ export function changedFields(draft: RegisterDraft | undefined, row: RegisterRow
   if (!draft) return out;
   const base = baseValues(row);
   for (const field of EDITABLE_FIELDS) {
-    if (field in draft && draft[field] !== base[field]) out[field] = draft[field];
+    if (field in draft && !sameValue(draft[field], base[field])) out[field] = draft[field];
   }
   if (draft.excluded) {
     const excluded: Record<string, boolean> = {};

@@ -78,6 +78,11 @@ export const API_ERROR_MESSAGES: Record<string, string> = {
   LEADER_DUPLICATE: 'The same engineer is listed twice in the leaders. Remove the duplicate.',
   LEADER_TEAM_TOO_LARGE: 'A project can have at most 8 leaders.',
   LEADER_INACTIVE: 'One of the leaders is inactive. Choose an active engineer.',
+  // P66-R01: the rest of the team refusals.
+  LEADER_NOT_IN_CAPACITY_HUB: "This engineer is not in the project's hub.",
+  LEADER_CAT_NOT_ALLOWED: "This engineer can't lead this project's category.",
+  UNKNOWN_LEADER: 'That engineer no longer exists. Reload the page and choose again.',
+  LEADER_IDS_MISMATCH: "The main leader and the team don't match. Reload the page and try again.",
   // Projects (P9 §6)
   CATEGORY_WORKFLOW_MISMATCH: "That category does not belong to this hub's workflow (OEM hubs use A-OEM / B-OEM / C-OEM).",
   // Workspace (P9 §7)
