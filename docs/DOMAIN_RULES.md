@@ -2494,14 +2494,14 @@ A project's leaders all work on it together. More leaders make the design steps 
   - An In Progress tail's remaining effort runs at rate `F`.
   - Frozen dates stay locked (I10). A frozen week can't be booked twice: when a member is already booked that week by a higher-priority fixed row, the same rule as a single frozen leader today applies.
 - **R66-8 (run rows).**
-  - A design run row's `engineer_id` is the main leader, or the first present member if the main leader is not in the input.
+  - A design run row's `engineer_id` is the first booked member: the main leader, unless the main leader is absent or has FTE 0, in which case it is the next booked member (gate ruling 2026-12-15).
   - A team row also stores `leader_team: [{engineer_id, fte}]`, holding the members booked and their FTE at run time. It is NULL for a single leader.
   - **Load per engineer per week:**
     - Non-frozen rows: each member's weekly effort is the row's effort `d` × `fte(m) / F`, spread evenly over the row's weeks. The row total stays `d`, and no member's week exceeds their FTE.
     - Frozen, Done and pinned rows: each member's share is `d / k`, spread evenly over the weeks.
   - Capacity, Planning resource load, engineer status, the Gantt and the exports read the members from `leader_team`.
 - **R66-9 (demand, What-if, import).**
-  - Run-independent demand (I25) splits a project's remaining design demand across the members by `fte / F`.
+  - Run-independent demand (I25) splits a project's remaining design demand across the members by `fte / F`. The engine helper exists; served demand is counted per hub, so a team doesn't change it, and no per-engineer reader calls the helper yet.
   - The What-if and the plan import use the main leader only, as today.
 - **R66-10 (deactivation).** Deactivating an engineer who is a member of an open project's team:
   - **Not the main leader:** they are removed from the team silently, inside the same transaction (one `project.update` audit row, `cause = "engineer_deactivated"`). They are not listed in the popup.
@@ -2514,10 +2514,11 @@ A project's leaders all work on it together. More leaders make the design steps 
   - If one member is left, the rows are deleted and `leader_engineer_id` is set to that member.
   - `from_week`, `to_week` and `time_pct` are dropped.
   - Run rows keep their `leader_segments` (I14: stored runs are never rewritten). New runs write `leader_team` instead.
+  - The migration writes one `project.update` audit row per converted project (`cause = "migration_p75a"`). It writes no `project_leader_history` row, because it has no plan clock.
 
 ### Invariant
 
 - **I71.**
   - For every design run row with `leader_team`, every listed member is booked in every week of the span, and no engineer is on two design steps in one week (I1).
-  - `duration_weeks = ceil(d / Σ fte)` for non-fixed rows.
+  - The span (`end − start + 1`) is `ceil(d / Σ fte)` for non-fixed rows. The stored `duration_weeks` is the effort `d`.
   - A project with a team of 0 or 1 gives the same rows as before ADR 0074.

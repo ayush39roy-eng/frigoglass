@@ -48494,3 +48494,112 @@ Fixes from "[2026-11-23] QA — urgent end-to-end What-if planner test". Not com
   - ruff is clean apart from pre-existing E501s. mypy is clean on the touched modules.
 - **Hosted DB:** p75a converts real Render rows on deploy (owner-sanctioned in P66-T01). It writes audit rows and stale flags.
 - No commit. One accidental `git rm --cached` of the two P65 test files was reset straight away; the index is otherwise untouched.
+
+## [2026-12-15] P66 gate — security-auditor: PASS (leader team, ADR 0075; commits da43173 + dcc5f6d on f4fb47d)
+- **Read:** DOMAIN_RULES "Leader team" R66-1…R66-11 / I71, MEMORY P66-T03 / P66-T04, OQ #8, diff f4fb47d..HEAD backend + frontend.
+- **Verified:**
+  - test_p66_leader_team + test_p64_p65_qa_gate: 47 passed.
+  - Negative probes:
+    - Hub Planner out-of-scope team write → 403/404.
+    - Engineer / Executive Viewer → 403/404.
+    - Cross-hub engineer injection via PATCH ids, single-field PATCH, register-edits and create → 422 `LEADER_NOT_IN_CAPACITY_HUB`.
+    - `PUT` / `DELETE /projects/{id}/leaders` → 405. GET out of scope → 404.
+    - Deactivation with an out-of-scope team project → 403.
+    - The audit log is immutable.
+- **Migration p75a:** bound parameters only, one audit INSERT per converted project, no audit UPDATE or DELETE. No PII in logs, no new dependencies or secrets, exports neutralised. Frontend: no unsafe sinks.
+- **Findings:** 0 Critical / 0 High / 0 Medium / 1 Low / 6 Info.
+  - L-1: kept team members are not re-checked on a hub or category change (same as single-leader R38-4).
+  - I-1: error order reveals whether an engineer exists or is active (predates P66).
+  - I-2: the R66-10 scope check is a second layer.
+  - I-3: p75a writes no `project_leader_history` row (documented).
+  - I-4: wider OQ #8 exposure, covered by the resolution.
+  - I-5: Admin / Portfolio Manager are global by design.
+  - I-6: port the negative probes into the P66 tests.
+- **Gate:** PASS.
+
+## [2026-12-15] P66 gate — workflow-auditor: **PASS** (leader team, ADR 0075; commits da43173 + dcc5f6d on f4fb47d)
+- **Read:** DOMAIN_RULES "Leader team (ADR 0075)" R66-1…R66-11 + I71; ADR 0075 with its implementation note; IMPLEMENTATION_PLAN P66; MEMORY P66-T01…T04 and the P64/P65 workflow-auditor entries. No stash / reset / checkout / commit / index change. Coverage off or in the scratchpad. The Render DB was not touched.
+- **Method:**
+  - Referee scratch tests with my own numbers (CW 20, chain X d=5 → Y d=4), not the builder's goldens.
+  - Throwaway Postgres 17 containers seeded with client_2026 (330 projects).
+  - The base tree f4fb47d was extracted with `git archive`, with no worktree.
+  - Teams were written through the real `PATCH /projects/{id}` as Super Admin. The run of record is `POST /schedule-runs/greedy-recalc`. Surfaces were read through the real GETs.
+- **1. Hand-worked bookings: PASS.** Greedy matched every case, `validate_invariants` was clean, and my own I1 found no collision.
+  - Team of 3 at 1.0: X 20–21 (ceil 5/3), Y 22–23. All three members are booked 20–23.
+  - 0.5 + 1.0 (F 1.5): X 20–23 (ceil 3.33), Y 24–26.
+  - Exact decimals, 0.7 + 0.1 = 0.8: X 20–26 and Y 27–31. With float F, Y would be 6 weeks.
+  - Waiting for a member held by a higher priority: P1 `hi` (z) runs 20–24 / 25–28. The P2 team (x, z) waits for z and runs 29–31 / 32–33. P3 `lo` (x) backfills x's idle weeks 20–28.
+  - A team placed first holds both members (20–22 / 23–24). The P2 and P3 single-leader projects move on to 25–29.
+  - Frozen team from 18: X 18–22 / Y 23–26, not stretched (I10), with both members booked. A P1 project on the shared member waits until 27–31.
+  - In Progress tail at F = 2.5: remaining 5 → 2 weeks (20–21, shown from 17). Y 22–23.
+  - Member shares: d=5, F=1.5 → 5/3 and 10/3. Per week that is ≤ 0.5 and ≤ 1.0. Fixed rows split d/k.
+  - `duration_weeks` stores the effort d and the span is ceil(d/F), the ADR 0032 convention. The I71 text "duration_weeks = ceil(d/Σfte)" means the span (wording nit, below).
+- **2. I71 / I1 on the seeded DB: PASS.**
+  - Five teams were PATCHed, all accepted, at week 31:
+    - S-1100, P1: Zakir, Atul, Rahul;
+    - Frameless S-40, P1: Atul, Rahul;
+    - Extra shelf, P2: Dipak, Atul;
+    - HV-71, P1, In Progress / Done rows: Pawan, Atul;
+    - Telemetry, P2: Pawan, Atul, Rahul.
+  - No frozen project with open design rows qualified, so the frozen case rests on (1) plus the builder's golden.
+  - Across the 18 team rows of run v2 there are 0 I71 violations:
+    - `leader_team` lists the booked members with their FTE, in team order;
+    - `assigned_engineer_id` is the first booked member;
+    - every Not Started, non-fixed row spans ceil(d/F);
+    - no non-team row has `leader_team`.
+  - I1 (my own, every listed member): 71 engineer-weeks are shared, and every one is on an `eng_conflict` row (fixed placements). None is unflagged.
+  - `build_schedule_input_from_db` + greedy reproduce the persisted run row for row (0 mismatches), and `validate_invariants` = ().
+  - The same checks pass after the R66-10 deactivations (run v4: 9 team rows, 0 violations, 0 unflagged).
+- **3. Team of 0/1 is byte-identical: PASS.**
+  - Base f4fb47d vs HEAD on fresh seeds, compared on every column of every run row and outcome: **0 diffs**. Only `leader_team` is new, and it is NULL everywhere.
+  - At pinned week 31: **2072 rows, within-year 134 on both**, matching the stated baseline.
+  - At the live week 51: 2072 rows, within-year 82 on both.
+- **Divergence after adding teams: explained.**
+  - 27 projects changed: 4 team projects and 23 non-team projects. Every one of the 23 is led by a team member, so the change comes from contention or freed capacity.
+  - Within-year went 134 → 135.
+  - Two P2 team projects dropped out of the year (Extra shelf; Telemetry, which now starts in week 132). Atul (0.5 FTE) is in 5 teams, and R66-5 needs every member free for the whole span. This is correct under the rule (see note a).
+- **4. Reconciliation (R66-8, I9): PASS.**
+  - Each team row's per-member split, which `engineer_effort_for_rows` serves, equals my formula: d·fte/F per week spread evenly over the span for non-fixed rows, d/k for fixed rows. Each row sums to d, and no non-fixed member week is above that member's FTE.
+  - Capacity `/capacity/engineer-utilization`: 1248 week cells plus totals, 0 mismatches against Σ of the per-member split.
+  - Planning `/planning/resource-load`: 24 engineers, 0 mismatches.
+  - Engineer status `_remaining_design_load`: equal for all 5 members.
+  - Gantt: 70 step rows of the team projects. `leader_team` names and weeks match the persisted rows.
+  - The Dashboard `/dashboard/completing-within-year` count is 135, equal to the run's `within_year_count` of 135. No surface recomputes the number.
+- **5. R66-9 and R66-10: PASS.**
+  - **R66-9:**
+    - What-if: `WhatIfBaseline.__post_init__` strips teams (`without_leader_teams`).
+    - Plan import: reads only `leader_engineer_id`.
+    - Served I25 demand is keyed by the project's capacity hub, so it does not depend on the team.
+  - **R66-10, deactivating Rahul (a non-main member of 3 teams and the only leader of single projects):**
+    - Each team project got exactly one `project.update` audit row with `cause = engineer_deactivated` and the old → new team.
+    - Frameless became a team of one: rows deleted, Atul main.
+    - No team project was in the popup.
+    - One run was dispatched (`engineer_deactivated`).
+  - **R66-10, then deactivating Zakir (main leader of S-1100, now Zakir + Atul):** Atul was promoted, rows were deleted, there is one `project_leader_history` row and one audit row, the popup listed 13 single-leader projects and no team project, and a run was dispatched.
+- **6. Migration p75a (R66-11): PASS.**
+  - Setup: seeded at p74a with the base tree, then real ADR 0074 rows were inserted, then the HEAD migrations were run.
+  - Results by case:
+    - (a) Rows Pawan@10, Lokesh@20, Pawan@30, Zakir@40 with leader Lokesh → Lokesh, Pawan, Zakir.
+    - (b) Inactive Marian plus Elena (leader) → one left: rows deleted, Elena kept.
+    - (c) Leader Rishi not in the list (Nikhil, Atul) → team Nikhil, Atul with Nikhil as main.
+    - (d) Only an inactive member → rows deleted and leader kept.
+  - Each case wrote one audit row `migration_p75a` and set `schedule_stale`.
+  - The schema matches: from/to/time_pct dropped; `position`, the CHECK and the UNIQUEs added; run `leader_team` added.
+  - Down → up → up: team rows deleted, no duplicate audit rows, single head.
+  - ADR 0074 capped schedules at 8 rows (`MAX_LEADER_ROWS`), so the new `position` 0..7 CHECK cannot abort the upgrade on hosted data.
+- **7. CP-SAT pre-model walk: acceptable for this gate, on the same condition as P65.**
+  - Reproduced with my own fixture. Greedy: P1 `hi` 20–24 / 25–28, P2 team 29–33. CP-SAT: the team runs 20–24 first and `hi` slips to 25–33. Invariants hold on both.
+  - Only greedy runs are activated. `/schedule-runs/cp-sat-dispatch` → `run_cp_sat_schedule.delay(...)` has no `activate`, which defaults to False. OQ #10 blocks activating CP-SAT.
+  - **Condition carried forward:** model team projects in priority order (or walk them in `scheduling_order` among the modelled projects) before any CP-SAT run can be activated. A greedy-vs-CP-SAT diff on a portfolio with a team project will show this divergence; it is explained, not a bug.
+- **Tests:**
+  - `pytest -c pytest-scheduling.ini`: 1093 passed.
+  - `tests/test_p66_leader_team.py` + `tests/test_p64_p65_qa_gate.py`: 47 passed.
+  - Referee scratch tests (not in the repo): 9 engine cases plus 4 DB harnesses, all green.
+- **Non-blocking notes:**
+  - (a) **For the owner.** Adding a heavily booked member to a team can make the project **later**, because the team waits until every member is free for the whole span. Seed example: Atul in 5 teams pushed Telemetry to week 132. This is consistent with "they all work on it together", but worth a planner hint in the Leaders field or a line to the owner.
+  - (b) **I71 wording.** "duration_weeks = ceil(d/Σfte)" should read "span (end − start + 1) = ceil(d/Σfte)". The stored `duration_weeks` is the effort d.
+  - (c) **R66-8 vs the engine.** R66-8 says `engineer_id` = the main leader, or the first *present* member. The engine uses the first *booked* member (FTE > 0), as in P66-T02 resolution 2. These differ only when the main leader is present at FTE 0. Accepted; align the rule text.
+  - (d) **R66-9 per-engineer split has no consumer.** `compute_remaining_design_demand_by_engineer` is tested but not served, because I25 is hub-level and does not depend on the team. Wire it when a per-engineer demand surface exists, or note this in R66-9.
+  - (e) **p75a writes no `project_leader_history` row** when the main leader changes (case c). This is documented in the T03 entry and recorded in the audit row. Add one sentence to R66-11.
+  - (f) **Hosted data.** p75a converts the Render rows on deploy. This was owner-sanctioned in P66-T01 / ADR 0075 §5. Tell the owner before the deploy, per the never-overwrite-hosted-data rule.
+- **Verdict:** the workflow-auditor leg of P66-T05 is **PASS**. The CP-SAT condition (OQ #10) carries forward.
