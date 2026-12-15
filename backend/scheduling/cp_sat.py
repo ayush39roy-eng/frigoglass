@@ -31,7 +31,7 @@ them:
      `greedy.prebook_anchored_steps` (capacity consumed only for weeks >=
      CURRENT_WEEK; conflicts flagged, never resolved by moving them — I11).
   3. **Projects that cannot be optimised** — data-error rejections, no
-     leader, a leader schedule (ADR 0074: the per-week leader is walked by
+     leader, a leader team (ADR 0075: every member is booked together by
      the greedy code), a lab step with zero eligible chambers, a `Blocked` hold, an
      anchored step behind a not-started predecessor, or a project with no
      searchable step at all. These are resolved with the greedy walk on the
@@ -833,13 +833,13 @@ def _needs_greedy(ctx: RunContext, plan: ProjectPlan, prebooked: dict[str, _Plac
 
     if plan.held_step_ids:
         return True
-    if plan.project.leader_schedule:
-        # ADR 0074 (documented path, MEMORY P65-T02): a project with a leader
-        # schedule is not a model variable; it is walked by the shared greedy
-        # code (per-week leader, `greedy._search_scheduled_design`) on the
-        # shared resource state before the model is built, like a Blocked
-        # hold. Its rows are therefore greedy's rows given the fixed
-        # placements walked before it.
+    if plan.project.leader_team:
+        # ADR 0075 (documented path, kept from ADR 0074 / MEMORY P65-T02 and
+        # P66-T02): a project with a leader team is not a model variable; it
+        # is walked by the shared greedy code (every booked member free and
+        # supplying, `greedy._crew_free`) on the shared resource state before
+        # the model is built, like a Blocked hold. Its rows are therefore
+        # greedy's rows given the fixed placements walked before it.
         return True
     region = _lab_region_for_hub(plan.project.hub)
     searchable = 0

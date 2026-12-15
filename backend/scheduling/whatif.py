@@ -71,7 +71,7 @@ from scheduling.greedy import (
     is_not_scheduled_priority,
     run_greedy_sgs,
 )
-from scheduling.leaders import without_leader_schedules
+from scheduling.leaders import without_leader_teams
 from scheduling.types import (
     ChamberInput,
     EngineerInput,
@@ -220,9 +220,9 @@ class WhatIfBaseline:
         ids = [a.engineer_id for a in self.engineer_active_weeks]
         if len(set(ids)) != len(ids):
             raise ValueError("engineer_active_weeks has a duplicate engineer_id")
-        # ADR 0074 (R65-10): the What-if and the plan import ignore leader
-        # schedules; every project runs with its single (current) leader.
-        object.__setattr__(self, "schedule", without_leader_schedules(self.schedule))
+        # ADR 0075 (R66-9): the What-if and the plan import use the main
+        # leader only; every project runs with its single leader.
+        object.__setattr__(self, "schedule", without_leader_teams(self.schedule))
 
 
 @dataclass(frozen=True)

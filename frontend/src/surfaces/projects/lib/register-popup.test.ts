@@ -17,7 +17,6 @@ import {
 const BASE: PopupBase = {
   status: 'In Development',
   hub_id: 'hub-1',
-  leader_engineer_id: 'eng-1',
   actual_start_week: 10,
   actual_end_week: null,
   design_effort_weeks: null,
@@ -116,5 +115,15 @@ describe('identity PATCH body', () => {
       tcogs_eur: 100,
     } as never;
     expect(identityChanges(body, project)).toEqual({ name: 'Cooler B' });
+  });
+
+  it('P66: an unchanged team is not sent; a reordered or grown team is, in order', () => {
+    const team = { ...project, leaders: [{ engineer_id: 'eng-1', name: 'A' }, { engineer_id: 'eng-2', name: 'B' }] } as ProjectRead;
+    expect(identityChanges({ leader_engineer_ids: ['eng-1', 'eng-2'] }, team)).toEqual({});
+    expect(identityChanges({ leader_engineer_ids: ['eng-2', 'eng-1'] }, team)).toEqual({ leader_engineer_ids: ['eng-2', 'eng-1'] });
+    // A single served leader with no `leaders` rows is a team of one.
+    expect(identityChanges({ leader_engineer_ids: ['eng-1'] }, project)).toEqual({});
+    expect(identityChanges({ leader_engineer_ids: ['eng-1', 'eng-3'] }, project)).toEqual({ leader_engineer_ids: ['eng-1', 'eng-3'] });
+    expect(identityChanges({ leader_engineer_ids: [] }, project)).toEqual({ leader_engineer_ids: [] });
   });
 });

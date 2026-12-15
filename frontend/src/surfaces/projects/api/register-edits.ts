@@ -207,8 +207,6 @@ const ROW_ERROR_COPY: Record<string, string> = {
   INCONSISTENT_PROGRESS: 'The recorded weeks of the steps do not allow this current step.',
   // P59: priority in the batch (ADR 0067).
   PRIORITY_NOT_APPLICABLE: 'The project is Commercialized or Cancelled: a priority does not apply.',
-  // P65 (ADR 0074, R65-1): the single leader of a project with a leader schedule.
-  LEADER_SCHEDULE_SET: 'This project has a leader schedule: its leader is set in the Leaders section of the project page.',
 };
 
 /** Codes whose server message is more precise than the fixed copy (it names

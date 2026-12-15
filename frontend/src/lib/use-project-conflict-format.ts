@@ -15,15 +15,27 @@ export function useProjectConflictFormat(): (conflict: EditConflict, value: unkn
   const hubs = useHubs().data;
   return React.useCallback(
     (conflict: EditConflict, value: unknown) => {
-      if (typeof value !== 'string') return null;
-      if (conflict.field === 'hub_id') return hubs?.find((h) => h.id === value)?.name ?? null;
-      if (conflict.field === 'leader_engineer_id') {
+      const engineerName = (id: string): string | null => {
         for (const [, data] of queryClient.getQueriesData<unknown>({ queryKey: ['engineers'] })) {
           if (!Array.isArray(data)) continue;
-          const hit = (data as { id?: unknown; name?: unknown }[]).find((e) => e.id === value);
+          const hit = (data as { id?: unknown; name?: unknown }[]).find((e) => e.id === id);
           if (hit && typeof hit.name === 'string') return hit.name;
         }
+        return null;
+      };
+      // P66 (ADR 0075): the leader team, main leader first; an unknown id as served.
+      if (conflict.field === 'leader_engineer_ids' && Array.isArray(value)) {
+        if (value.length === 0) return 'No leader';
+        return value
+          .map((id, i) => {
+            const name = typeof id === 'string' ? (engineerName(id) ?? id) : String(id);
+            return i === 0 && value.length > 1 ? `${name} (main)` : name;
+          })
+          .join(', ');
       }
+      if (typeof value !== 'string') return null;
+      if (conflict.field === 'hub_id') return hubs?.find((h) => h.id === value)?.name ?? null;
+      if (conflict.field === 'leader_engineer_id') return engineerName(value);
       return null;
     },
     [queryClient, hubs],

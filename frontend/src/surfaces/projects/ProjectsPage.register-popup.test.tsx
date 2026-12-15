@@ -104,7 +104,7 @@ const ROW: ProjectFilterRow = {
 } as ProjectFilterRow;
 
 const PROJECT: ProjectRead = {
-  has_leader_schedule: false,
+  leaders: [],
   priority_applicable: true,
   id: P1,
   name: 'Cooler A',
@@ -233,8 +233,9 @@ describe('Register popup — opens from the project folder Edit, not from the Pr
     const section = within(dialog).getByTestId('register-popup-section');
     expect(within(section).getByLabelText('Status')).toHaveValue('In Development');
     expect(within(section).getByLabelText('Hub')).toHaveValue('hub-1');
-    expect(await within(section).findByRole('option', { name: 'Maria Kosta' })).toBeInTheDocument();
-    expect(within(section).getByLabelText('Leader')).toHaveValue('eng-1');
+    // P66 (ADR 0075): the leader team is the form's Leaders field, not a register field.
+    expect(within(section).queryByLabelText('Leader')).not.toBeInTheDocument();
+    expect(await within(dialog).findByTestId('reg-leaders-list')).toHaveTextContent('Nikos Papas');
     expect(within(section).getByLabelText(/^Actual start/)).toHaveValue('2026-03-02');
     expect(within(section).getByLabelText(/^Actual end/)).toHaveValue('');
     expect(within(section).getByLabelText(/^Current step/)).toHaveValue('PDD-B');
@@ -273,8 +274,6 @@ describe('Register popup — one Save', () => {
     const dialog = await openPopup(user);
     const section = within(dialog).getByTestId('register-popup-section');
     await user.selectOptions(within(section).getByLabelText('Status'), 'On Hold');
-    await within(section).findByRole('option', { name: 'Maria Kosta' });
-    await user.selectOptions(within(section).getByLabelText('Leader'), 'eng-2');
     fireEvent.change(within(section).getByLabelText(/^Actual end/), { target: { value: '2026-04-06' } }); // W15
     await user.type(within(section).getByLabelText(/^Design time/), '7');
     await user.click(within(section).getByRole('button', { name: 'Reset Lab time to the calculated 6 wk' }));
@@ -291,7 +290,6 @@ describe('Register popup — one Save', () => {
           project_id: P1,
           status: 'On Hold',
           hub_id: 'hub-2',
-          leader_engineer_id: 'eng-2',
           actual_end_week: 15,
           design_effort_weeks: 7,
           lab_effort_weeks: null,
@@ -304,7 +302,6 @@ describe('Register popup — one Save', () => {
           base: {
             status: 'In Development',
             hub_id: 'hub-1',
-            leader_engineer_id: 'eng-1',
             actual_end_week: null,
             design_effort_weeks: null,
             lab_effort_weeks: 4,
@@ -582,5 +579,70 @@ describe('P46 (ADR 0058 D1.1): setting Cancelled is Super Admin only', () => {
     const select = screen.getByRole('combobox', { name: 'Status of Cooler A' });
     expect(cancelled(select)).toBeEnabled();
     expect(cancelled(select)).toHaveTextContent(/^Cancelled$/);
+  });
+});
+
+describe('Register popup — P66 leader team (ADR 0075)', () => {
+  it('the Leaders field adds a leader; Save PATCHes leader_engineer_ids (base = the served team); no batch', async () => {
+    const user = userEvent.setup();
+    const dialog = await openPopup(user);
+    await user.click(within(dialog).getByRole('combobox', { name: 'Leaders' }));
+    await user.click(await screen.findByRole('option', { name: 'Maria Kosta' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(http.sendWithHeaders).toHaveBeenCalledTimes(1));
+    expect(http.sendWithHeaders.mock.calls[0]).toEqual([
+      'PATCH',
+      `/projects/${P1}`,
+      { leader_engineer_ids: ['eng-1', 'eng-2'], base: { leader_engineer_ids: ['eng-1'] } },
+    ]);
+    expect(batchCalls()).toHaveLength(0);
+  });
+
+  it('a new hub picked with a changed team goes in the same PATCH, not in the register batch', async () => {
+    const user = userEvent.setup();
+    const dialog = await openPopup(user);
+    const section = within(dialog).getByTestId('register-popup-section');
+    await user.selectOptions(within(section).getByLabelText('Hub'), 'hub-2');
+    await user.click(within(dialog).getByRole('button', { name: 'Remove Nikos Papas' }));
+    await user.click(within(dialog).getByRole('combobox', { name: 'Leaders' }));
+    await user.click(await screen.findByRole('option', { name: 'Maria Kosta' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(http.sendWithHeaders).toHaveBeenCalledTimes(1));
+    expect(http.sendWithHeaders.mock.calls[0]).toEqual([
+      'PATCH',
+      `/projects/${P1}`,
+      { hub_id: 'hub-2', leader_engineer_ids: ['eng-2'], base: { hub_id: 'hub-1', leader_engineer_ids: ['eng-1'] } },
+    ]);
+    expect(batchCalls()).toHaveLength(0);
+  });
+
+  it('a served team of three is listed in order with "Main leader"; no serious axe violations', async () => {
+    http.get.mockImplementation((path: string) => {
+      if (path === `/projects/${P1}`) {
+        return Promise.resolve({
+          ...PROJECT,
+          leaders: [
+            { engineer_id: 'eng-2', name: 'Maria Kosta' },
+            { engineer_id: 'eng-1', name: 'Nikos Papas' },
+            { engineer_id: 'eng-9', name: 'Other Hub' },
+          ],
+          leader_engineer_id: 'eng-2',
+        });
+      }
+      if (path === `/projects/${P1}/register-steps`) return Promise.resolve(STEPS);
+      if (path === '/engineers') return Promise.resolve(ENGINEERS);
+      return Promise.reject(new ApiError(404, 'not found'));
+    });
+    const user = userEvent.setup();
+    const dialog = await openPopup(user);
+    const list = await within(dialog).findByTestId('reg-leaders-list');
+    expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      expect.stringMatching(/^1\.Maria KostaMain leader/),
+      expect.stringMatching(/^2\.Nikos Papas/),
+      expect.stringMatching(/^3\.Other Hub/),
+    ]);
+    expect(await seriousAxeViolations(dialog)).toEqual([]);
   });
 });

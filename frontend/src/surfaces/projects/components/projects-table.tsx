@@ -58,7 +58,7 @@ import {
   WeekDateInput,
   WeekValue,
 } from './register-edit-cells';
-import { RegisterLeaderSelect } from './register-leader-cell';
+import { RegisterLeaderName, RegisterLeaderSelect } from './register-leader-cell';
 import { StepChips, type StepChipState } from './step-chips';
 
 /**
@@ -628,7 +628,7 @@ export function ProjectsTable({
             return (
               <span className="flex min-w-0 flex-col gap-0.5">
                 <RegisterLeaderSelect
-                  locked={row.has_leader_schedule}
+                  team={row.leaders ?? []}
                   value={value}
                   servedId={row.leader_engineer_id}
                   servedName={row.leader_name}
@@ -655,8 +655,9 @@ export function ProjectsTable({
               </Pending>
             );
           }
+          // P66 (ADR 0075): "Main +2", the whole team on hover.
           return row.leader_name ? (
-            <span className="truncate text-xs font-medium text-text">{row.leader_name}</span>
+            <RegisterLeaderName name={row.leader_name} team={row.leaders ?? []} />
           ) : row.leader_engineer_id ? (
             <span className="text-xs italic text-text-subtle" title="Leader name unavailable">
               Name unavailable

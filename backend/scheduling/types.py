@@ -246,13 +246,13 @@ class EngineerInput:
     allowed_categories: tuple[str, ...]
     fte: float = 1.0
     counts_in_capacity: bool = True
-    # ADR 0074 (P65, R65-5 "supplies at w"): absolute week ranges `(a, b)`
-    # (inclusive, `b = None` open-ended) in which this engineer does not
-    # supply (deactivated: the deactivation week `d` still counts as worked,
-    # so a deactivation in `d` is `(d + 1, r or None)`). Read ONLY for a
-    # project with a leader schedule; every single-leader project books its
-    # leader exactly as before (R65-4). Omitted from the canonical / hashed
-    # form when empty, so every pre-P65 hash and golden file is unchanged.
+    # R38-1 supply weeks, read ONLY for a member of a leader team (ADR 0075,
+    # R66-5: every member must be "free and supplying" for the whole span):
+    # absolute week ranges `(a, b)` (inclusive, `b = None` open-ended) in
+    # which this engineer does not supply (a deactivation in `d` is
+    # `(d + 1, r or None)`). Introduced by ADR 0074; every single-leader
+    # project books its leader exactly as before. Omitted from the canonical
+    # / hashed form when empty, so every pre-P65 hash and golden is unchanged.
     inactive_weeks: tuple[tuple[int, int | None], ...] = ()
 
 
@@ -351,22 +351,6 @@ class StepTimingInput:
     wait_weeks: int = 0  # P33 (ADR 0046 §4, R33-4): 0..104, 0 = no wait
     lead_weeks: int | None = None  # P33 (R33-1): 0..104, None = the input's lead-time table
     lab_hold_weeks: int | None = None  # P62 (ADR 0071): 0..104, None = full length
-
-
-@dataclass(frozen=True)
-class LeaderSpan:
-    """ADR 0074 (P65, R65-2): one row of a project's leader schedule.
-
-    `engineer_id` leads the project in absolute weeks `from_week ..
-    to_week` (inclusive); `to_week = None` is open-ended (last row only).
-    Rows are sorted by `from_week` and never overlap; gaps are allowed (a
-    week no row covers has no leader and cannot host design work). The
-    stored `time_pct` is not scheduled (R65-7, OQ #128) and is not part of
-    the engine input."""
-
-    engineer_id: str
-    from_week: int
-    to_week: int | None
 
 
 @dataclass(frozen=True)
@@ -479,13 +463,14 @@ class ProjectInput:
     # from the canonical / hashed form at `None`, so every pre-P53 hash and
     # golden file is byte-identical.
     actual_end_week: int | None = None
-    # ADR 0074 (P65, R65-4 / R65-5): the leader schedule. `()` = no schedule:
-    # the project is scheduled from `leader_engineer_id` exactly as before
-    # (omitted from the canonical / hashed form, so every pre-P65 hash and
-    # golden file is byte-identical). Non-empty: every design week books the
-    # leader whose row covers it (`scheduling.leaders`), and
-    # `leader_engineer_id` is only the current leader (R65-3, demand R65-10).
-    leader_schedule: tuple[LeaderSpan, ...] = ()
+    # ADR 0075 (P66, R66-1 / R66-4 / R66-5): the leader team. `()` = a single
+    # leader: the project is scheduled from `leader_engineer_id` exactly as
+    # before ADR 0074 (omitted from the canonical / hashed form, so every
+    # pre-P66 hash and golden file is byte-identical). Otherwise the ordered
+    # ids of 2..8 distinct engineers, the first equal to
+    # `leader_engineer_id` (the main leader); they work on every design step
+    # together (`scheduling.leaders`).
+    leader_team: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.capacity_hub == "":
@@ -550,16 +535,17 @@ class StepSchedule:
     # chamber or hold, `skipped` False. Omitted from every serialised /
     # hashed form at False (`workflow.canonical_schedule_output_asdict`).
     passed: bool = False
-    # ADR 0074 (P65, R65-8 / I70): on a design row of a project with a leader
-    # schedule, the leader per week of the span as maximal runs
-    # `(engineer_id, from_week, to_week)` (inclusive), weeks no row covers
-    # omitted. `None` when the whole span has one leader, who is then
-    # `assigned_engineer_id` (= leader(start)); always `None` without a
-    # schedule. Omitted from every serialised / hashed form at None.
-    leader_segments: tuple[tuple[str, int, int], ...] | None = None
-    # ADR 0074 (R65-9): True on a design row that occupies a week no leader
-    # covers (a frozen project's gap week, a fixed placement across a gap);
-    # that week books nobody. Omitted from every serialised form at False.
+    # ADR 0075 (P66, R66-8 / I71): on a design row of a team project that
+    # books two or more members, `((engineer_id, fte), ...)` of the members
+    # booked for every week of the row's span, in team order, with their FTE
+    # at run time (`EngineerInput.fte`); `assigned_engineer_id` is the first.
+    # `None` for a single leader (and on every non-design / non-booking row).
+    # Omitted from every serialised / hashed form at None.
+    leader_team: tuple[tuple[str, float], ...] | None = None
+    # ADR 0074 (R65-9), retired by ADR 0075: a team has no uncovered weeks, so
+    # the engine never sets this any more (always False). Kept only so callers
+    # that still read it keep working; omitted from every serialised form at
+    # False.
     no_leader: bool = False
 
 

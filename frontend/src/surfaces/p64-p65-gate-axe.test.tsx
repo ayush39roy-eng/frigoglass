@@ -4,9 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 
 import { ApiError } from '@/lib/api/client';
-import type { ProjectLeadersResponse } from '@/lib/api/project-leaders';
 import { renderWithProviders } from '@/test/render';
-import { ROLE_MATRIX } from '@/test/roles';
 
 import type { RegisterStep } from './projects/api/register-edits';
 import { StepChips, type StepChipState } from './projects/components/step-chips';
@@ -16,9 +14,9 @@ import { settingsFixture } from './workflow-settings/test-fixtures';
 /**
  * P64-T05 / P65-T05 joint gate (qa-inspector).
  *
- * 1. axe over the Add step dialog (ADR 0073) and the Leaders section (ADR 0074), read and edit
- *    views, counting EVERY impact level (minor / moderate / serious / critical), not only the
- *    serious filter of `@/test/axe` the builders used. `color-contrast` is off (jsdom has no
+ * 1. axe over the Add step dialog (ADR 0073), counting EVERY impact level (minor / moderate / serious / critical), not only the
+ *    serious filter of `@/test/axe` the builders used. (The ADR 0074 Leaders section was removed
+ *    by P66, ADR 0075; the Leaders field is covered by `leaders-field.p66.test.tsx`.) `color-contrast` is off (jsdom has no
  *    layout) and `region` off (component in isolation), exactly as the shared helper.
  * 2. R64-11 on the Register: an added step (PDD-O, between E and F) shows as a chip in the
  *    served order, may be the current step, and its exclusion is sent in workflow order.
@@ -58,7 +56,6 @@ vi.mock('@/surfaces/registration/hooks/use-registration', () => ({
   }),
 }));
 
-import { LeadersSection } from './project-workspace/components/leaders-section';
 import { StepsTab } from './workflow-settings/components/steps-tab';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -107,62 +104,6 @@ describe('Add step dialog — axe, every impact (ADR 0073)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Add step' }));
     expect(await within(dialog).findByTestId('add-step-error')).toBeInTheDocument();
     expect(await allAxeViolations(dialog)).toEqual([]);
-  });
-});
-
-// --- 1b. Leaders section ---------------------------------------------------------------
-
-const SCHEDULE: ProjectLeadersResponse = {
-  project_id: 'p-1',
-  current_leader_engineer_id: 'eng-anna',
-  version: 'v1',
-  rows: [
-    { engineer_id: 'eng-anna', engineer_name: 'Anna Ioannou', engineer_active: true, from_week: 10, to_week: 14, time_pct: 100 },
-    { engineer_id: 'eng-ben', engineer_name: 'Ben Rao', engineer_active: false, from_week: 15, to_week: null, time_pct: 60 },
-  ],
-};
-
-function renderLeaders(role: 'Super Admin' | 'Admin') {
-  return renderWithProviders(
-    <LeadersSection projectId="p-1" hubId="hub-in" currentLeaderId="eng-anna" currentLeaderName="Anna Ioannou" />,
-    { session: { roles: [role], permissions: ROLE_MATRIX[role] } },
-  );
-}
-
-describe('Leaders section — axe, every impact (ADR 0074)', () => {
-  it('read view (Admin, with an inactive leader and an open row): 0 violations', async () => {
-    http.get.mockResolvedValue(SCHEDULE);
-    renderLeaders('Admin');
-    await screen.findByTestId('leaders-read');
-    expect(await allAxeViolations(screen.getByTestId('leaders-section'))).toEqual([]);
-  });
-
-  it('empty state, read-only and Super Admin: 0 violations', async () => {
-    http.get.mockResolvedValue({ ...SCHEDULE, version: null, rows: [] });
-    const { unmount } = renderLeaders('Admin');
-    await screen.findByTestId('leaders-single');
-    expect(await allAxeViolations(screen.getByTestId('leaders-section'))).toEqual([]);
-    unmount();
-    renderLeaders('Super Admin');
-    await screen.findByTestId('leaders-single');
-    expect(await allAxeViolations(screen.getByTestId('leaders-section'))).toEqual([]);
-  });
-
-  it('edit view, clean and with validation errors shown: 0 violations', async () => {
-    const user = userEvent.setup();
-    http.get.mockResolvedValue(SCHEDULE);
-    renderLeaders('Super Admin');
-    await user.click(await screen.findByRole('button', { name: 'Edit leaders' }));
-    expect(screen.getByTestId('leaders-edit')).toBeInTheDocument();
-    expect(await allAxeViolations(screen.getByTestId('leaders-section'))).toEqual([]);
-
-    const from2 = screen.getByRole('spinbutton', { name: 'From week, leader 2' });
-    await user.clear(from2);
-    await user.type(from2, '12');
-    await user.click(screen.getByRole('button', { name: 'Save leaders' }));
-    expect(screen.getAllByTestId('leader-row-error').length).toBeGreaterThan(0);
-    expect(http.send).not.toHaveBeenCalled();
-    expect(await allAxeViolations(screen.getByTestId('leaders-section'))).toEqual([]);
   });
 });
 

@@ -118,7 +118,7 @@ function row(id: string, overrides: Partial<ProjectFilterRow> = {}): ProjectFilt
 }
 
 const project: ProjectRead = {
-  has_leader_schedule: false,
+  leaders: [],
   priority_applicable: true,
   id: P1,
   name: 'Cooler A',
@@ -452,7 +452,7 @@ describe('Projects page — registration drawer', () => {
       // Untouched text fields go as '' — unchanged from the old /register form.
       external_code: null,
       hub_id: 'hub-1',
-      leader_engineer_id: 'eng-1',
+      leader_engineer_ids: ['eng-1'],
       category: 'A',
       type: 'NM',
       priority: 'P2',

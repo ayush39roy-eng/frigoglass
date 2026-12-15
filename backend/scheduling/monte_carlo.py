@@ -98,7 +98,6 @@ from scheduling.greedy import (
     project_counts_toward_year,
     run_greedy_sgs,
 )
-from scheduling.leaders import without_leader_schedules
 from scheduling.types import (
     LeadTime,
     ProjectInput,
@@ -344,8 +343,8 @@ def forecast_delivery(
             "require 0 < duration_factor_low <= duration_factor_mode <= duration_factor_high"
         )
 
-    # ADR 0074 (R65-10): the forecast ignores leader schedules (single leader).
-    schedule_input = without_leader_schedules(schedule_input)
+    # ADR 0075: a leader team is part of the live plan and is forecast as such
+    # (R66-9 strips teams only from the What-if and the plan import).
     rng = Random(seed)
     params = PerturbationParams(
         delay_perturbation=delay_perturbation,

@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any
 
-from scheduling.leaders import LeaderTimeline, validate_leader_schedule
+from scheduling.leaders import team_fte, validate_leader_team
 from scheduling.types import (
     PROGRESS_STATUSES,
     STEP_KINDS,
@@ -341,47 +341,44 @@ def template_lab_hold_rows(
 # --- FTE stretch (ADR 0032) -------------------------------------------------------
 
 
-def is_valid_fte(fte: float) -> bool:
+def is_valid_fte(fte: float | Fraction) -> bool:
     """An FTE a design step can be scheduled at: finite and strictly positive
     (ADR 0032). `0`, a negative value, NaN and infinity are not."""
 
     return math.isfinite(fte) and fte > 0
 
 
-def fte_span(effort_weeks: int, fte: float) -> int:
+def fte_span(effort_weeks: int, fte: float | Fraction) -> int:
     """ADR 0032: elapsed weeks for `effort_weeks` of design work by an engineer
     at `fte`: `ceil(effort_weeks / fte)`. Evaluated in exact rational
     arithmetic on the FTE's decimal value (`Engineer.fte` is `Numeric(3, 2)`),
     so `21 / 0.7` is 30, never the 31 a binary-float division would give.
     `0` effort is 0 weeks. Raises `ValueError` for an FTE that is not
-    `is_valid_fte` (never divides by zero)."""
+    `is_valid_fte` (never divides by zero). ADR 0075 (R66-5): a leader team's
+    summed rate `F` arrives as an exact `Fraction` and is used as is."""
 
     if not is_valid_fte(fte):
         raise ValueError(f"fte {fte!r} is not a positive finite number")
     if effort_weeks <= 0:
         return 0
-    return math.ceil(Fraction(effort_weeks) / Fraction(str(fte)))
+    rate = fte if isinstance(fte, Fraction) else Fraction(str(fte))
+    return math.ceil(Fraction(effort_weeks) / rate)
 
 
-def leader_fte_of(project: ProjectInput, fte_by_engineer: Mapping[str, float]) -> float | None:
+def leader_fte_of(
+    project: ProjectInput, fte_by_engineer: Mapping[str, float]
+) -> float | Fraction | None:
     """The FTE of the project's leader, or `None` when the leader is unset or
     does not resolve (the scheduler reports that as `no_leader`).
 
-    ADR 0074 (R65-5 / R65-6): a project with a leader schedule is stretched
-    week by week by the walk (`scheduling.leaders`), never by its plan, so
-    this is `None` — unless every resolving leader of the schedule has an
-    FTE <= 0, when that FTE is returned so `analyse_project` reports the ADR
-    0032 `data_error` if design work is left."""
+    ADR 0075 (R66-5 / R66-6): for a project with a leader team, the team's
+    summed rate `F` over the present members with FTE > 0, as an exact
+    `Fraction` (so the plan's `span = ceil(d / F)`); the first present
+    member's FTE when none is > 0 (an ADR 0032 `data_error` if design work is
+    left); `None` when no member is present (`scheduling.leaders.team_fte`)."""
 
-    if project.leader_schedule:
-        ftes = [
-            fte_by_engineer[r.engineer_id]
-            for r in project.leader_schedule
-            if r.engineer_id in fte_by_engineer
-        ]
-        if not ftes or any(is_valid_fte(f) for f in ftes):
-            return None
-        return ftes[0]
+    if project.leader_team:
+        return team_fte(project, fte_by_engineer)
     if project.leader_engineer_id is None:
         return None
     return fte_by_engineer.get(project.leader_engineer_id)
@@ -825,8 +822,8 @@ def validate_schedulable_project(
             f"project {project.project_id!r}: workflow_id {project.workflow_id!r} is not one of "
             f"{sorted(workflows)}"
         )
-    # ADR 0074 (R65-2): the leader schedule's shape.
-    validate_leader_schedule(project)
+    # ADR 0075 (R66-1): the leader team's shape.
+    validate_leader_team(project)
     if project.frozen and project.actual_start_week is None:
         raise ValueError(
             f"project {project.project_id!r}: frozen=True but actual_start_week is None "
@@ -1226,10 +1223,10 @@ def canonical_schedule_input_asdict(schedule_input: ScheduleInput) -> dict[str, 
         # P53 (R53-2b): no recorded actual end serialises as before the field.
         if "actual_end_week" in project and project["actual_end_week"] is None:
             del project["actual_end_week"]
-        # P65 (ADR 0074): a project without a leader schedule serialises as
-        # before the field existed.
-        if "leader_schedule" in project and not project["leader_schedule"]:
-            del project["leader_schedule"]
+        # P66 (ADR 0075): a single-leader project serialises as before the
+        # field existed.
+        if "leader_team" in project and not project["leader_team"]:
+            del project["leader_team"]
         # P40 (ADR 0054, R40-12, I48(a)): a project without pins serialises
         # exactly as before the field existed; set pins are sorted by step id.
         if "step_pins" in project:
@@ -1304,9 +1301,9 @@ def canonical_schedule_output_asdict(schedule_output: ScheduleOutput) -> dict[st
             # P63 (ADR 0072, R63-8): a row that is not passed serialises as before.
             if step.get("passed") is False:
                 del step["passed"]
-            # P65 (ADR 0074, R65-8 / R65-9): rows without segments / gap weeks.
-            if "leader_segments" in step and step["leader_segments"] is None:
-                del step["leader_segments"]
+            # P66 (ADR 0075, R66-8): a single-leader row serialises as before.
+            if "leader_team" in step and step["leader_team"] is None:
+                del step["leader_team"]
             if step.get("no_leader") is False:
                 del step["no_leader"]
     return data
@@ -1329,7 +1326,7 @@ def analyse_project(
     workflow: Workflow,
     lead_time_table: Mapping[tuple[str, str, str], int],
     *,
-    leader_fte: float | None = None,
+    leader_fte: float | Fraction | None = None,
 ) -> ProjectPlan:
     """Build the `ProjectPlan`: durations, skips, normalised progress, `remaining`,
     the FTE-stretched `span` / `remaining_span` (ADR 0032), the Blocked hold
@@ -1344,6 +1341,8 @@ def analyse_project(
     only wants effort figures; nothing is stretched). A non-frozen project whose
     leader FTE is not `is_valid_fte` (0, negative, NaN) is a `data_error` when
     any design step still has work to place; otherwise the FTE is irrelevant.
+    ADR 0075 (R66-5): for a leader team it is the team's summed rate `F`, an
+    exact `Fraction` (`leader_fte_of`), so a design step spans `ceil(d / F)`.
     """
 
     progress_by_step: dict[str, StepProgressInput] = {}
@@ -1562,8 +1561,8 @@ def analyse_project(
         ]
         if unplaceable:
             who = (
-                "every leader of the leader schedule has FTE <= 0"
-                if project.leader_schedule
+                "every member of the leader team has FTE <= 0"
+                if project.leader_team
                 else f"leader {project.leader_engineer_id!r} has FTE {leader_fte!r} (must be > 0)"
             )
             errors.append(f"{who}: design step(s) {', '.join(unplaceable)} cannot be scheduled")
@@ -1696,9 +1695,7 @@ def first_step_frontier(project: ProjectInput, current_week: int) -> int:
     return frontier
 
 
-def unconstrained_end_week(
-    plan: ProjectPlan, current_week: int, timeline: LeaderTimeline | None = None
-) -> int | None:
+def unconstrained_end_week(plan: ProjectPlan, current_week: int) -> int | None:
     """DOMAIN_RULES.md "Expected vs projected completion": the earliest finish
     assuming unlimited engineers and chambers — walk the DAG with the
     effective durations only (ADR 0019: `duration_override_weeks ?? lead
@@ -1734,12 +1731,9 @@ def unconstrained_end_week(
     design steps totally ordered by precedence and no overlap (the seeded
     strict chain) it never moves anything.
 
-    ADR 0074 (R65-5): with the project's leader `timeline` (a leader
-    schedule, non-frozen), a Not Started design step is placed by
-    `LeaderTimeline.first_fit` (the per-week leaders and their FTE, blocked
-    only by this project's own design windows) and an In Progress tail ends
-    at `LeaderTimeline.fixed_end`; when no leader covers the step the plain
-    effort span is used. `None` (every caller without a schedule): unchanged.
+    ADR 0075 (R66-5): a leader team works as one unit at its summed rate `F`
+    (already in `span` / `remaining_span`), so the one-leader rule applies to
+    it unchanged.
     """
 
     frontier = first_step_frontier(plan.project, current_week)
@@ -1749,8 +1743,6 @@ def unconstrained_end_week(
     # R33-6: design windows of this project already placed, in walk order.
     design_windows: list[tuple[int, int]] = []
     one_leader = not plan.project.frozen
-    # ADR 0074: per-week leaders for a non-frozen project with a schedule.
-    scheduled = timeline is not None and not plan.project.frozen
     # ADR 0054 (R40-8): pins are plan inputs, placed on their effective
     # windows (a Blocked hold is assumed to clear, as above, so every
     # applicable pin counts). They are fixed before any search in the
@@ -1792,11 +1784,6 @@ def unconstrained_end_week(
             else:
                 tail_start = max(current_week, gate, sp.actual_start_week)
                 ends[sid] = tail_start + sp.remaining_span - 1
-                if scheduled and sp.step.kind == "design":
-                    assert timeline is not None
-                    fixed = timeline.fixed_end(tail_start, sp.remaining)
-                    if fixed is not None:
-                        ends[sid] = fixed
                 if one_leader and sp.step.kind == "design":
                     design_windows.append((tail_start, ends[sid]))
         else:
@@ -1806,27 +1793,11 @@ def unconstrained_end_week(
                 # resource limit, so unlimited resources do not lift it (keeps
                 # unconstrained <= constrained, I16).
                 start = max(start, sp.start_not_before_week)
-            end = start + sp.span - 1
-            fit: tuple[int, int] | str | None = None
-            if scheduled and sp.step.kind == "design":
-                assert timeline is not None
-                windows = tuple(design_windows)
-
-                def own_window(
-                    _eid: str, w: int, windows: tuple[tuple[int, int], ...] = windows
-                ) -> bool:
-                    return any(lo <= w <= hi for lo, hi in windows)
-
-                fit = timeline.first_fit(start, sp.duration, own_window)
-            if isinstance(fit, tuple):
-                start, end = fit
-                design_windows.append((start, end))
-            elif one_leader and sp.step.kind == "design":
+            if one_leader and sp.step.kind == "design":
                 start = first_free_week(start, sp.span, design_windows)
-                end = start + sp.span - 1
-                design_windows.append((start, end))
+                design_windows.append((start, start + sp.span - 1))
             starts[sid] = start
-            ends[sid] = end
+            ends[sid] = start + sp.span - 1
         if (
             one_leader
             and sp.step.kind == "design"

@@ -48294,3 +48294,119 @@ Fixes from "[2026-11-23] QA — urgent end-to-end What-if planner test". Not com
   - P65-F01: refresh the current leader on the weekly rollover (the deactivation guard keys on the stale current leader).
   - CP-SAT per-week-leader model.
   - OQ #127 and OQ #128. The client one-pager is `docs/client/leader-time-sharing-question.pdf`.
+
+## 2026-12-13 — P66-T01 (orchestrator): leader team replaces leader week ranges
+
+- Owner, 2026-12-13:
+  - Several leaders on one project all work on it together. 3 leaders → a design step takes ⅓ as long.
+  - The team finishes the project, then moves on by priority.
+  - No week ranges and no % of time.
+  - Leaders are edited in the project's normal Edit form, by whoever can edit the project (Admin and Super Admin).
+- Wrote:
+  - ADR 0075, which supersedes ADR 0074 apart from its table and the CP-SAT fallback.
+  - DOMAIN_RULES "Leader team" R66-1…R66-11 and I71. R65 and I70 are marked superseded.
+  - OQ #128 is closed.
+  - IMPLEMENTATION_PLAN P66. P65-F01 is retired.
+- Hosted data: the ADR 0074 schedules saved on the Render demo are converted by migration (R66-11). This follows the owner's instruction to remove week ranges and %. It is a data change, so it is flagged to the owner.
+
+## 2026-12-13 — P66-T02 (algorithm-engineer): engine leader team replaces ADR 0074 week ranges
+
+- **Read:** DOMAIN_RULES "Leader team" R66-1…R66-11 / I71, ADR 0075, P66 plan rows, MEMORY P64/P65 entries.
+- **Contract (final signatures):**
+  - `ProjectInput.leader_team: tuple[str, ...] = ()` (last field). It holds 2..8 distinct ids, and `[0] == leader_engineer_id`. Anything else non-empty raises `ValueError` (`leaders.validate_leader_team`). It is omitted from the canonical input when empty.
+  - `StepSchedule.leader_team: tuple[tuple[str, float], ...] | None = None`. It holds the booked members and their `EngineerInput.fte`, in team order. It is `None` when fewer than 2 are booked, and it is omitted from the canonical output at None. It sits where `leader_segments` was (before `no_leader`).
+- **Removed from the engine:**
+  - `types.LeaderSpan`;
+  - `ProjectInput.leader_schedule`;
+  - `StepSchedule.leader_segments`;
+  - `leaders.LeaderTimeline`, `Segment`, `validate_leader_schedule`, `has_leader_schedule`, `without_leader_schedules`, `projects_without_schedules`;
+  - `greedy._tail_end`, `_book_fixed_design`, `_search_scheduled_design`, `RunContext.timelines`;
+  - `invariants._check_i70_leader_per_week`, `_scheduled_span_error`, `_row_tail_start`, `_Ctx.timelines`;
+  - the `timeline` parameter of `workflow.unconstrained_end_week`;
+  - `tests/scheduling/test_p65_leader_schedule.py`. This was a worktree delete only; the git index is untouched.
+- **Kept, with reasons:**
+  - `EngineerInput.inactive_weeks`: R66-5 requires members to be "supplying (R38-1)". It is read only for team members, and the backend input builder still passes it.
+  - `StepSchedule.no_leader`: the engine never sets it any more. It is kept because backend `schedule_persistence` still reads it, and I71 flags it if True. It can be removed once the backend drops the read.
+- **New engine API:**
+  - `leaders.LeaderTeam` (`present` / `booked` / `rate` / `ids` / `lead` / `row_team()` / `supplies()`), `team_fte`, `exact_fte`, `member_effort_shares(members, effort, *, equal=False)`, `without_leader_teams`, `MAX_TEAM_SIZE = 8`;
+  - `demand.compute_remaining_design_demand_by_engineer`, with new `LiveProjectRow.leader_engineer_id` / `leader_team` fields (default None / `()`);
+  - `greedy._crew_free`.
+- **Resolutions (spec gaps):**
+  1. **Booked members.** These are the present members with FTE > 0. If there are none, all present members are booked; this is reachable only for frozen projects, or for Done / pinned rows with no design work left, which mirrors a single FTE-0 leader.
+  2. **`assigned_engineer_id`** is the first *booked* member. This equals R66-8 ("main leader, else first present") whenever the main leader has FTE > 0, and it avoids naming an unbooked engineer.
+  3. **Plan stretch.** The team is the plan's stretch FTE via `leader_fte_of` → exact `Fraction` F. `fte_span` now accepts a `Fraction`. The unconstrained walk therefore needs no team code.
+  4. **Monte Carlo keeps the team.** R66-9 names only What-if and plan import; the ADR 0074 MC strip is removed.
+  5. **Delivery leader tails** (`delivery.tail_flags` / `leader_tails`) now count every team member as leading the project: tail week per member, far-finish per member.
+  6. **Leader team input shape.** A `leader_team` of length 1 is rejected rather than normalised (the contract says 2+). The backend's `load_teams` already sends `()` for 0/1.
+- **Goldens.** These are hand-derived in `tests/scheduling/test_p66_leader_team.py` (CW 31, chain A 6 / B 3):
+  - team of 3 at 1.0: A 31–32, B 33;
+  - team waiting for eng-c held by P1 `hi` (31–39): team 40–42. Lower-priority `lo` uses eng-d's idle 31–39. This one is greedy only;
+  - 0.5 + 1.0 team: A 31–34, B 35–36;
+  - frozen team from 29: A 29–34, B 35–37, both booked; P1 eng-c project waits to 38–46;
+  - a team placed first holds its members;
+  - In Progress tail at F;
+  - Done + pin book every member;
+  - supply gap delays the team;
+  - FTE-0 member is not booked;
+  - absent main leader;
+  - all FTE 0 → `data_error`;
+  - none present → `no_leader`;
+  - malformed teams;
+  - I71/I1 negatives;
+  - shares / demand split;
+  - What-if strip / MC keep;
+  - tail flags;
+  - CP-SAT pre-model path.
+
+  `test_p64_p65_qa_gate.py`'s two ADR 0074 handover cases were replaced with P64 × P66 team cases (A 31–33 / O 34–35 / B 36–37, and two teams sharing eng-c). `test_golden_files.py`, `test_p9_golden.py`, `_fixtures.py` and `_whatif_fixtures.py` have no diff. Field-list / canonical-strip tests (p33, p36, p37, p40) were renamed to `leader_team`.
+- **CP-SAT fallback (carried forward, now pinned by `test_cp_sat_fallback_lets_a_team_go_before_a_higher_priority_project`):** a P2 team is walked before the model, so a P1 single-leader project that shares a member waits for it in CP-SAT only. Greedy, the live solver, is correct. This must be fixed before any CP-SAT run is activated (OQ #10).
+- **Tests:** `pytest -c pytest-scheduling.ini` (COVERAGE_FILE in the scratchpad): **1093 passed**, coverage 95.80% (leaders 96%, greedy 95%, invariants 94%). The selftests `_selftest_invariants` (I71 direction 1 + 2) are green. ruff check + format are clean. mypy shows only the pre-existing OR-Tools stub errors in `cp_sat.py`. `import api.main` succeeds against the backend-builder's parallel T03 tree.
+- **Docs:** an ADR 0075 implementation note was added; IMPLEMENTATION_PLAN P66-T02 is DONE.
+
+## 2026-12-13 — P66-T04 (frontend-builder): the Leaders multi-select in the project Edit form (ADR 0075)
+
+- **What changed:** the project form's single Leader picker is now a **"Leaders"** field: `surfaces/registration/components/leaders-field.tsx`.
+  - It is an ordered list. The first member carries the "Main leader" badge. Each member can be removed, moved up or down, or made main.
+  - New members come from the same `useEngineerOptions(hub)` list the old picker used. Engineers already on the team are not offered again, and the field stops at 8.
+  - Help text: "All leaders work on this project together; more leaders make design steps shorter."
+  - An empty team shows `NoLeaderLabel`. The provisional badge shows only while the team is exactly the saved provisional leader.
+  - The form sends `leader_engineer_ids` and no longer sends `leader_engineer_id`.
+  - A 422 `LEADER_DUPLICATE`, `LEADER_TEAM_TOO_LARGE` or `LEADER_INACTIVE` shows on the field until the team changes. Copy is in `error-messages.ts`.
+- **Where the field appears:** it is rendered in every use of `ProjectForm`: the registration page and dialog, the Projects drawer, the project page's Edit popup, and Details "Edit details". The register popup section no longer has its own Leader select.
+- **Drawer and popup save:** the team goes through the identity PATCH.
+  - `identityChanges` compares against `withServedLeaderIds(project)`, so an unchanged team is not sent.
+  - `base` for the team is the served list of ids.
+  - If the team changes and a hub was also picked in the same Save, `hub_id` moves from the register batch into the same PATCH. Otherwise the server would check the new team against the old hub.
+- **Shared helpers:** `src/lib/leader-team.ts` holds the `LeaderTeamMember` type, `servedLeaderIds` (an empty `leaders` list with a main leader counts as a team of one), the team text ("A (main), B, C"), "+N", move/add and the error codes.
+- **Types:**
+  - `ProjectRead`, and through it `WorkspaceProject`, gains `leaders`. So does `ProjectFilterRow`.
+  - `ProjectCreateRequest` gains `leader_engineer_ids?`.
+  - `has_leader_schedule` is removed everywhere.
+  - The Gantt `GanttStepRow.leader_team: GanttLeaderTeamMember[] | null` (fields `engineer_id` and `name`) replaces `leader_segments` / `GanttLeaderSegment`. `no_leader` is kept.
+  - **Backend contract test:** `CONTRACT_TABLE` still pins `GanttLeaderSegment`. The backend-builder must replace it with the new team member schema.
+- **Read views:**
+  - Workspace Details has a "Leaders" field ("Anna (main), Ben, Chris" / the name / "No leader").
+  - The Workspace header adds "+N" after the leader, with the team on hover.
+  - The register read cell shows "Main +2" with `title` and sr-only text "Leaders: …".
+  - The register inline single-leader select is **locked** on a team of 2 or more, with the hint "Several leaders: edit them in the project's Edit form". A single-leader write would collapse the team (R66-3). Bulk edit is unchanged.
+  - The Gantt hover reads "Leaders: A (main), B, C".
+  - The conflict dialog labels `leader_engineer_ids` "Leaders" and names the team.
+- **Deleted:**
+  - `leaders-section.tsx` and its test, `lib/leader-schedule.ts` and its test, `lib/api/project-leaders.ts`, `leaders-copy.ts`.
+  - `ProjectWorkspacePage.leaders.p65.test.tsx`, `leader-schedule-lock.p65.test.tsx`, `step-row-text.p65.test.ts`.
+  - The Leaders-section block of `p64-p65-gate-axe.test.tsx`.
+  - The `projectLeaders` query key.
+  - The `LEADER_SCHEDULE_SET` / `LEADER_RANGES_*` copy.
+- **Tests added:**
+  - `leaders-field.p66.test.tsx` (14): including all-impact axe for a team of three, an error state and the empty state.
+  - `ProjectsPage.register-popup.test.tsx` (+3 P66): the PATCH body and base, hub plus team in one PATCH, a served team of three, and axe.
+  - `register-leader-cell.p66.test.tsx` (4).
+  - `details-panel.leaders.p66.test.tsx` (4): including the Edit details PATCH.
+  - `use-project-conflict-format.p66.test.tsx` (1).
+  - `step-row-text.p66.test.ts` (4).
+  - Existing fixtures now use `leaders: []`. Body assertions now expect `leader_engineer_ids`.
+- **Results:**
+  - tsc clean. eslint: 0 errors, only pre-existing warnings.
+  - vitest: 2723 passed, 1 failed. The failure is the known `app.test` timeline navigation.
+  - Axe: 0 violations at every impact on the Leaders field.
+- **Hygiene:** no commit, and no index change (one accidental `git rm` was unstaged straight away).

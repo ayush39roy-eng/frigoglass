@@ -65,6 +65,7 @@ from scheduling.demand import (
     check_i33_step_exclusion,
     check_i34_excluded_not_done,
     compute_demand_load,
+    compute_remaining_design_demand_by_engineer,
     live_passed_step_ids,
     live_step_lab_load_weeks,
 )
@@ -112,7 +113,7 @@ from scheduling.invariants import (
     without_spare_capacity_projects,
     without_waits,
 )
-from scheduling.leaders import LeaderTimeline, without_leader_schedules
+from scheduling.leaders import LeaderTeam, member_effort_shares, without_leader_teams
 from scheduling.monte_carlo import (
     DeliveryForecast,
     PerturbationParams,
@@ -154,7 +155,6 @@ from scheduling.types import (
     CategoryInput,
     ChamberInput,
     EngineerInput,
-    LeaderSpan,
     LeadTime,
     ProjectInput,
     ProjectScheduleOutcome,
@@ -421,10 +421,12 @@ __all__ = [
     "without_waits",
     # P40 (ADR 0054, R40-12): manual step pins.
     "PinWindow",
-    "LeaderSpan",
-    "LeaderTimeline",
     "StepPinInput",
-    "without_leader_schedules",
+    # P66 (ADR 0075, R66-5 ... R66-9): leader team.
+    "LeaderTeam",
+    "member_effort_shares",
+    "compute_remaining_design_demand_by_engineer",
+    "without_leader_teams",
     "canonical_schedule_output_asdict",
     "check_pin_load_neutrality",
     "pin_window",

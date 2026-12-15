@@ -24,7 +24,6 @@ import type { RegisterEditPatch, RegisterStep, RegisterStepsResponse, StepExclus
 export const POPUP_SCALAR_FIELDS = [
   'status',
   'hub_id',
-  'leader_engineer_id',
   'actual_start_week',
   'actual_end_week',
   'design_effort_weeks',
@@ -37,7 +36,6 @@ export type PopupScalarField = (typeof POPUP_SCALAR_FIELDS)[number];
 export interface PopupScalars {
   status: ProjectStatus;
   hub_id: string;
-  leader_engineer_id: string | null;
   actual_start_week: number | null;
   actual_end_week: number | null;
   design_effort_weeks: number | null;
@@ -63,7 +61,6 @@ export function popupBase(project: ProjectRead, steps: RegisterStepsResponse | u
   return {
     status: project.status,
     hub_id: project.hub_id,
-    leader_engineer_id: project.leader_engineer_id,
     actual_start_week: project.actual_start_week,
     actual_end_week: project.actual_end_week,
     design_effort_weeks: project.design_effort_weeks,

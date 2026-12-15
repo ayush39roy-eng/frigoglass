@@ -14,6 +14,7 @@ import { formatCurrency, formatDecimal, formatPlanWeek } from '@/lib/format';
 import { NOT_APPLICABLE_LABEL, rowPriorityNotApplicable } from '@/lib/priority-applicability';
 import { queryKeys } from '@/lib/query-keys';
 import { invalidateProjectWriteReaders, invalidateScoreReaders } from '@/lib/score-readers';
+import { leaderTeamText, withServedLeaderIds } from '@/lib/leader-team';
 import { scoringTagsText } from '@/lib/scoring-tags';
 import { useEditConflict } from '@/lib/use-edit-conflict';
 import { useProjectConflictFormat } from '@/lib/use-project-conflict-format';
@@ -78,7 +79,8 @@ export function DetailsPanel({
       if (Object.keys(changes).length === 0) return null;
       const sent = await sendEditWithBase({
         body: changes,
-        original: startedFrom,
+        // P66: `base` of a changed team is the served team's ids.
+        original: withServedLeaderIds(startedFrom),
         send: (withBase) => updateProject(p.id, withBase),
         ask: conflict.ask,
         onUseTheirs: () => queryClient.invalidateQueries({ queryKey: queryKeys.projectWorkspace(p.id) }),
@@ -149,6 +151,16 @@ export function DetailsPanel({
               <Field label="Category" value={p.category ?? '—'} />
               <Field label="Type" value={p.type ? PROJECT_TYPE_LABELS[p.type] : '—'} />
               <Field label="Project nature" value={scoringTagsText(p.scoring_tags)} />
+              {/* P66 (ADR 0075): the leader team, read-only; edited in the project's Edit form. */}
+              <Field
+                label="Leaders"
+                value={
+                  <span data-testid="details-leaders">
+                    {leaderTeamText(p.leaders) ??
+                      (p.leader_engineer_id === null ? 'No leader' : (p.leader_engineer_name ?? 'Name unavailable'))}
+                  </span>
+                }
+              />
               <Field label="Priority" value={rowPriorityNotApplicable(p) ? NOT_APPLICABLE_LABEL : (p.priority ?? '—')} />
               {/* P60 (ADR 0068): the served hub rank; the global rank on hover and "G16" (no hub filter here). */}
               <Field

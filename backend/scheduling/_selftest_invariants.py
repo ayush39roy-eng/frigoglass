@@ -35,7 +35,6 @@ from dataclasses import replace
 from scheduling import (
     ChamberInput,
     EngineerInput,
-    LeaderSpan,
     ProjectInput,
     ProjectScheduleOutcome,
     ScheduleInput,
@@ -914,20 +913,17 @@ def direction2_i10_frozen_dates_mutated() -> None:
     check_violations_contain("direction2 I10 (frozen project's dates mutated)", v, "I10")
 
 
-def direction1_and_2_i70_leader_schedule() -> None:
-    """ADR 0074 (I70): a handover mid-step validates clean; the same output
-    with the segments dropped (the whole span booked to the start leader) is
-    caught as I70."""
+def direction1_and_2_i71_leader_team() -> None:
+    """ADR 0075 (I71): a team of eng-a (1.0) + eng-b (0.5) works the design
+    step at F = 1.5 (`ceil(d / 1.5)` weeks, both booked) and validates clean;
+    the same output with `leader_team` dropped is caught as I71."""
 
     eng_b = EngineerInput("eng-b", "Engineer B", "R&D-Greece", ("A+", "A", "B", "C"), fte=0.5)
     p = _base_project(
-        project_id="p-i70",
+        project_id="p-i71",
         status="In Development",
         leader_engineer_id="eng-a",
-        leader_schedule=(
-            LeaderSpan("eng-a", 1, SELFTEST_WEEK),
-            LeaderSpan("eng-b", SELFTEST_WEEK + 1, None),
-        ),
+        leader_team=("eng-a", "eng-b"),
     )
     si = ScheduleInput(
         current_week=SELFTEST_WEEK,
@@ -939,21 +935,14 @@ def direction1_and_2_i70_leader_schedule() -> None:
     )
     out = run_greedy_sgs(si)
     a = next(s for s in out.project_outcomes[0].steps if s.step_id == "PDD-A")
+    want_span = -(-2 * a.duration_weeks // 3)  # ceil(d / 1.5)
     check(
-        "direction1 I70 (handover mid-step: A 2 weeks = eng-a 1.0 x 1 + eng-b 0.5 x 2)",
-        (a.start_week, a.end_week, a.assigned_engineer_id, a.leader_segments)
-        == (
-            SELFTEST_WEEK,
-            SELFTEST_WEEK + 2,
-            "eng-a",
-            (
-                ("eng-a", SELFTEST_WEEK, SELFTEST_WEEK),
-                ("eng-b", SELFTEST_WEEK + 1, SELFTEST_WEEK + 2),
-            ),
-        ),
+        "direction1 I71 (team 1.0 + 0.5: span ceil(d / 1.5), both members listed)",
+        (a.start_week, a.end_week - a.start_week + 1, a.assigned_engineer_id, a.leader_team)
+        == (SELFTEST_WEEK, want_span, "eng-a", (("eng-a", 1.0), ("eng-b", 0.5))),
     )
     check(
-        "direction1 I70 (zero violations)",
+        "direction1 I71 (zero violations)",
         validate_invariants(si, out, check_determinism=False) == (),
     )
     o = out.project_outcomes[0]
@@ -963,13 +952,13 @@ def direction1_and_2_i70_leader_schedule() -> None:
             replace(
                 o,
                 steps=tuple(
-                    replace(s, leader_segments=None) if s.step_id == "PDD-A" else s for s in o.steps
+                    replace(s, leader_team=None) if s.step_id == "PDD-A" else s for s in o.steps
                 ),
             ),
         ),
     )
     v = validate_invariants(si, broken, check_determinism=False)
-    check_violations_contain("direction2 I70 (segments dropped across a handover)", v, "I70")
+    check_violations_contain("direction2 I71 (leader_team dropped from a team row)", v, "I71")
 
 
 def main() -> int:
@@ -998,7 +987,7 @@ def main() -> int:
     direction2_i8_nondeterministic_input_rejected()
     direction2_i9_within_year_flag_wrong()
     direction2_i10_frozen_dates_mutated()
-    direction1_and_2_i70_leader_schedule()
+    direction1_and_2_i71_leader_team()
 
     print()
     if FAILURES:

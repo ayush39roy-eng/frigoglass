@@ -9,9 +9,12 @@
  * margin) may be in the body: nothing here logs or prints them.
  */
 
+import { withServedLeaderIds } from '@/lib/leader-team';
 import type { ProjectCreateRequest, ProjectRead, ProjectUpdateRequest } from '@/surfaces/registration/api/types';
 
-/** Saved in the register batch by the popup, never in its PATCH. */
+/** Saved in the register batch by the popup, never in its PATCH. P66 (ADR
+ *  0075): the leader team (`leader_engineer_ids`) is not one of them: the form
+ *  sends it, and it goes through the PATCH like the other detail fields. */
 export const REGISTER_BATCH_KEYS = [
   'hub_id',
   'leader_engineer_id',
@@ -46,7 +49,8 @@ export function identityChanges(
   skipRegisterKeys = true,
 ): ProjectUpdateRequest {
   const out: Record<string, unknown> = {};
-  const served = project as unknown as Record<string, unknown>;
+  // P66: the served team as `leader_engineer_ids`, so an unchanged team is not sent.
+  const served = withServedLeaderIds(project) as unknown as Record<string, unknown>;
   for (const [key, value] of Object.entries(body)) {
     if ((skipRegisterKeys && SKIP.has(key)) || value === undefined) continue;
     if (!same(value, served[key])) out[key] = value;

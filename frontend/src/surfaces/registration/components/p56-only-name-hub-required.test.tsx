@@ -92,7 +92,7 @@ describe('P56: only Name and Hub are required at registration', () => {
     expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
       name: 'Cooler A',
       hub_id: 'hub-1',
-      leader_engineer_id: null,
+      leader_engineer_ids: [],
       category: null,
       type: null,
       priority: null,

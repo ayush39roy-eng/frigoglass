@@ -4,6 +4,7 @@
  */
 
 import { formatPlanWeek, formatWeek } from '@/lib/format';
+import { leaderTeamText } from '@/lib/leader-team';
 
 import type { GanttStepRow } from '../api/types';
 import { PASSED_STEP_TEXT } from './passed-step';
@@ -40,7 +41,7 @@ export function stepBarTitle(
   if (actual) parts.push(`actual ${fmt(actual.startWeek)}–${fmt(actual.endWeek)}`);
   const room = roomPhrase(s);
   if (room !== null) parts.push(room);
-  const leaders = leaderSegmentsPhrase(s, fmt);
+  const leaders = leaderTeamPhrase(s);
   if (leaders !== null) parts.push(leaders);
   // P65 (R65-9): a frozen / fixed row covering a week no leader covers.
   if (s.no_leader) parts.push(NO_LEADER_WEEKS_TEXT);
@@ -51,21 +52,15 @@ export function stepBarTitle(
 export const NO_LEADER_WEEKS_TEXT = 'No leader in some weeks';
 
 /**
- * P65 (ADR 0074, R65-8): a design step that crosses a leader handover names
- * each leader's weeks — "Leader: Anna (W10–W14), Ben (W15–W18)". Served
- * `leader_segments` only; null when there are none (one leader).
+ * P66 (ADR 0075, R66-8): a design step of a team project names the leaders
+ * working on it together, main leader first — "Leaders: Anna (main), Ben,
+ * Chris". Served `leader_team` only; null for a single leader (none served).
  */
-export function leaderSegmentsPhrase(
-  s: Pick<GanttStepRow, 'leader_segments'>,
-  fmt: (week: number) => string = formatPlanWeek,
-): string | null {
-  const segs = s.leader_segments;
-  if (!segs || segs.length === 0) return null;
-  const items = segs.map((g) => {
-    const range = g.from_week === g.to_week ? fmt(g.from_week) : `${fmt(g.from_week)}–${fmt(g.to_week)}`;
-    return `${g.engineer_name} (${range})`;
-  });
-  return `Leader: ${items.join(', ')}`;
+export function leaderTeamPhrase(s: Pick<GanttStepRow, 'leader_team'>): string | null {
+  const team = s.leader_team;
+  if (!team || team.length === 0) return null;
+  const text = leaderTeamText(team.map((m) => ({ engineer_id: m.engineer_id, name: m.name })));
+  return text === null ? null : `${team.length > 1 ? 'Leaders' : 'Leader'}: ${text}`;
 }
 
 /**

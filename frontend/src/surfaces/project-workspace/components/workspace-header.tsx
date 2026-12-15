@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowLeft, Pencil, RefreshCw } from 'lucide-react';
 
 import { ProvisionalLeaderBadge } from '@/components/shared/capacity-roster-markers';
+import { extraLeadersText, leaderTeamText } from '@/lib/leader-team';
 import { NoLeaderLabel } from '@/components/shared/no-leader-label';
 import { PriorityMoveControl } from '@/components/shared/priority-move/priority-move-control';
 import { BandOutcomeChip } from '@/components/shared/project-outcome-chips';
@@ -104,6 +105,13 @@ export function WorkspaceHeader({
             ) : (
               <span className="inline-flex items-center gap-1" data-testid="header-leader">
                 Leader: {p.leader_engineer_name ?? NAME_UNAVAILABLE}
+                {/* P66 (ADR 0075): the rest of the team, named on hover and in Details. */}
+                {extraLeadersText(p.leaders) !== null ? (
+                  <span className="tabular-nums text-text-muted" title={leaderTeamText(p.leaders) ?? undefined} data-testid="header-leader-extra">
+                    {extraLeadersText(p.leaders)}
+                    <span className="sr-only"> more leaders: {leaderTeamText(p.leaders)}</span>
+                  </span>
+                ) : null}
                 {/* P29 (ADR 0042 §7): the served flag; assigned by the data load, not a person. */}
                 {p.leader_is_provisional === true ? <ProvisionalLeaderBadge /> : null}
               </span>

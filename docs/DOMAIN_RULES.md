@@ -2424,6 +2424,8 @@ A Super Admin can add a step to the `PDD` or `OEM` workflow. A workflow then has
 
 ## Several leaders by week range (ADR 0074, owner 2026-12-10)
 
+> **Superseded 2026-12-13 by "Leader team (ADR 0075)" below.** R65-1…R65-10 and I70 are kept for history only and no longer bind. Week ranges, handovers, `time_pct` and `leader_segments` are retired.
+
 Weeks are absolute week-line indices, the same scale as `actual_start_week` and run rows (ADR 0063).
 
 ### Rules
@@ -2453,3 +2455,69 @@ Weeks are absolute week-line indices, the same scale as `actual_start_week` and 
   - For every design run row and every week `w` of its span, the booked engineer is `leader(w)`, which is that week's row in `leader_segments`, or `engineer_id` when there are no segments.
   - No engineer is booked on two design steps in one week (I1).
   - A project with no schedule rows gives the same rows as before ADR 0074 (golden files unchanged).
+
+## Leader team (ADR 0075, owner 2026-12-13)
+
+A project's leaders all work on it together. More leaders make the design steps shorter. Week ranges and % of time do not exist.
+
+### Rules
+
+- **R66-1 (shape).** A project has a leader team: an ordered list of 1..8 **distinct** engineers.
+  - The first member is the **main leader**, `leader_engineer_id`.
+  - The team is stored in `project_leaders` (position, engineer_id) **only when it has 2 or more members**. A team of one is just `leader_engineer_id`, with no rows, so every single-leader project is stored and scheduled exactly as before.
+  - `leader_engineer_id = NULL` ("No leader") means an empty team and no rows.
+- **R66-2 (eligibility).** Every member must pass the same checks as today's single leader:
+  - active (422 `LEADER_INACTIVE`);
+  - in the project's capacity hub;
+  - the category predicate that the leader picker already uses.
+  - A duplicate engineer gives 422 `LEADER_DUPLICATE`. More than 8 gives 422 `LEADER_TEAM_TOO_LARGE`.
+- **R66-3 (who and where).** The team is written through the project's normal edit path: the registration Edit form and the project PATCH, as `leader_engineer_ids: [..]`.
+  - Whoever may edit the project's details may write it. That is the Admin and the Super Admin, under the same RBAC and hub scoping as the other detail fields.
+  - It uses the same `base` field-conflict check (ADR 0059), audit (`project.update`, with the old and new team) and recalc-on-save as the other fields.
+  - The single-field `leader_engineer_id` write still works and means "a team of exactly this one engineer".
+  - `PUT /projects/{id}/leaders` and `LEADER_SCHEDULE_SET` are removed. `GET /projects/{id}/leaders` may stay as a read of the team.
+  - A change of main leader writes one `project_leader_history` row (R38-6).
+- **R66-4 (no team = today).** A project with 0 or 1 leader is scheduled exactly as before ADR 0074. The golden files stay unchanged.
+- **R66-5 (booking).** Take a design step with remaining effort `d` and a team `T` of the members present in the scheduler input (active, I43).
+  - Let `F = Σ fte(m)` over the members with `fte > 0`.
+  - The step lasts `D = ceil(d / F)` weeks, using exact decimals.
+  - It starts at the first week `s ≥` its earliest start such that **every** member in `T` is free (I1) and supplying (R38-1) in every week `s..s+D-1`.
+  - Every member of `T` is booked for all `D` weeks, so no member does another design step in those weeks.
+  - With one member this is `ceil(d / fte)`, which is ADR 0032 unchanged.
+  - The walk is the usual priority-ordered greedy walk. A team project placed earlier holds all its members, and lower-priority projects wait for them.
+- **R66-6 (no usable member).**
+  - A member with FTE ≤ 0 is left out of `F` and not booked.
+  - If no member has FTE > 0 and design work remains, the result is `data_error` (ADR 0032).
+  - If no member is present in the input, the result is `LEFT_OUT no_leader`, as today.
+  - If no start fits before the horizon, the usual horizon reason applies.
+- **R66-7 (fixed placements).** Frozen, Done, pinned and In Progress rows book every present team member for every week of the row's span.
+  - An In Progress tail's remaining effort runs at rate `F`.
+  - Frozen dates stay locked (I10). A frozen week can't be booked twice: when a member is already booked that week by a higher-priority fixed row, the same rule as a single frozen leader today applies.
+- **R66-8 (run rows).**
+  - A design run row's `engineer_id` is the main leader, or the first present member if the main leader is not in the input.
+  - A team row also stores `leader_team: [{engineer_id, fte}]`, holding the members booked and their FTE at run time. It is NULL for a single leader.
+  - **Load per engineer per week:**
+    - Non-frozen rows: each member's weekly effort is the row's effort `d` × `fte(m) / F`, spread evenly over the row's weeks. The row total stays `d`, and no member's week exceeds their FTE.
+    - Frozen, Done and pinned rows: each member's share is `d / k`, spread evenly over the weeks.
+  - Capacity, Planning resource load, engineer status, the Gantt and the exports read the members from `leader_team`.
+- **R66-9 (demand, What-if, import).**
+  - Run-independent demand (I25) splits a project's remaining design demand across the members by `fte / F`.
+  - The What-if and the plan import use the main leader only, as today.
+- **R66-10 (deactivation).** Deactivating an engineer who is a member of an open project's team:
+  - **Not the main leader:** they are removed from the team silently, inside the same transaction (one `project.update` audit row, `cause = "engineer_deactivated"`). They are not listed in the popup.
+  - **Main leader of a team of 2 or more:** the next member becomes the main leader automatically. They are not listed in the popup.
+  - **Only leader:** the existing R38-3/R38-5 popup and rules apply unchanged.
+  - A run is dispatched under the existing R38 condition, also counting a team row of this engineer that ends after `d`.
+- **R66-11 (migration of ADR 0074 data).** Each project's existing `project_leaders` rows become a team:
+  - Keep the distinct engineers in order of `from_week`. If the current `leader_engineer_id` is in the list, move it to the front.
+  - Inactive engineers are dropped.
+  - If one member is left, the rows are deleted and `leader_engineer_id` is set to that member.
+  - `from_week`, `to_week` and `time_pct` are dropped.
+  - Run rows keep their `leader_segments` (I14: stored runs are never rewritten). New runs write `leader_team` instead.
+
+### Invariant
+
+- **I71.**
+  - For every design run row with `leader_team`, every listed member is booked in every week of the span, and no engineer is on two design steps in one week (I1).
+  - `duration_weeks = ceil(d / Σ fte)` for non-fixed rows.
+  - A project with a team of 0 or 1 gives the same rows as before ADR 0074.

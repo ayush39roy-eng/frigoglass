@@ -18,6 +18,7 @@ import type {
 import type { PriorityFilterValue } from '@/lib/priority-applicability';
 import type { TrackingStatus } from '@/components/shared/tracking-status-meta';
 import type { Id, WeekNumber } from '@/types/common';
+import type { LeaderTeamMember } from '@/lib/leader-team';
 import type { LeftOutReason } from '@/lib/left-out-reason';
 import type { DeliveryByYear, DeliveryUnavailable, TailWarnings } from '@/types/delivery-by-year';
 
@@ -209,9 +210,9 @@ export interface DeliveryRegionRow {
 /** One row of GET /dashboard/projects (the "analytics breakdown with filters"). */
 export interface ProjectFilterRow {
   project_id: Id;
-  /** P65 (ADR 0074, R65-1): the project has a leader schedule; the register's
-   *  leader select is locked ("Set by the leader schedule"). */
-  has_leader_schedule: boolean;
+  /** P66 (ADR 0075, R66-1): the leader team, ordered; the first is the main
+   *  leader (`leader_engineer_id`). Empty when there is no leader. Served. */
+  leaders: LeaderTeamMember[];
   /** P57 (ADR 0067): false for a Commercialized / Cancelled project (priority "Not applicable"). */
   priority_applicable: boolean;
   project_name: string;

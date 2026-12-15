@@ -301,8 +301,8 @@ export function LeaderSelect({
   changed: boolean;
   label: string;
   invalid?: boolean;
-  /** P65 (ADR 0074, R65-1): why the single leader cannot change here
-   *  ("Set by the leader schedule"); the select is then disabled. */
+  /** P66 (ADR 0075): why the single leader cannot change here (a team of
+   *  2 or more is edited in the project's Edit form); the select is then disabled. */
   lockedReason?: string | null;
   onChange: (next: string | null) => void;
 }): React.JSX.Element {

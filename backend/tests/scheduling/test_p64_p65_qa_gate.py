@@ -5,16 +5,15 @@ tests.
   A later step that has started passes it: no engineer, no chamber,
   duration 0, start = end = the marker week; greedy == CP-SAT; I68 holds.
   The builders' tests only covered the 0-week case ("never passed").
-- P64 x P65: an added design step booked under a leader schedule. Hand-derived
-  per R65-5 on a 3-step chain (A 4 wks, added O 3 wks, B 2 wks), current
-  week 31. Schedule: eng-a (FTE 1.0) weeks 1..33, then eng-b (FTE 0.5) open.
-    A: 31, 32, 33 at 1.0 (3.0), 34 at 0.5 (3.5), 35 at 0.5 (4.0) -> 31..35,
-       segments eng-a 31..33 / eng-b 34..35.
-    O (default precedence: after A, B gains O): 3 / 0.5 -> 6 weeks, 36..41,
-       eng-b only, no segments.
-    B: 2 / 0.5 -> 4 weeks, 42..45.
-  Every run passes `validate_invariants` (I1 per segment, I21, I69 shape,
-  I70) and greedy == CP-SAT.
+- P64 x P66 (P66-T02 replaced the superseded ADR 0074 handover cases): an
+  added design step booked by a leader team (ADR 0075). Hand-derived per
+  R66-5 on a 3-step chain (A 4 wks, added O 3 wks, B 2 wks), current week
+  31. Team eng-a (FTE 1.0) + eng-b (FTE 0.5), F = 1.5:
+    A: ceil(4 / 1.5) = 3 weeks, 31..33.
+    O (default precedence: after A, B gains O): ceil(3 / 1.5) = 2, 34..35.
+    B: ceil(2 / 1.5) = 2 weeks, 36..37.
+  Every run passes `validate_invariants` (I1 per member, I21, I69 shape,
+  I71) and greedy == CP-SAT.
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ from __future__ import annotations
 from dataclasses import replace
 
 from scheduling import (
-    LeaderSpan,
     LeadTime,
     WorkflowStepTemplate,
     build_lead_time_table,
@@ -35,9 +33,9 @@ from tests.scheduling._fixtures import progress
 from tests.scheduling.test_p64_added_steps import _by, _cp, _greedy, add_step
 from tests.scheduling.test_p64_added_steps import _project as _p64_project
 from tests.scheduling.test_p64_added_steps import _si as _p64_si
-from tests.scheduling.test_p65_leader_schedule import ENG_A, ENG_B, ENG_C, _both
-from tests.scheduling.test_p65_leader_schedule import _project as _p65_project
-from tests.scheduling.test_p65_leader_schedule import _si as _p65_si
+from tests.scheduling.test_p66_leader_team import _both
+from tests.scheduling.test_p66_leader_team import _project as _p66_project
+from tests.scheduling.test_p66_leader_team import _si as _p66_si
 
 # --- R64-10: a weeks > 0 added step can be passed ------------------------------------
 
@@ -102,7 +100,7 @@ def test_added_step_at_zero_weeks_is_never_passed_even_behind_a_started_step() -
     assert _by(_cp(si))["p"].steps == o.steps
 
 
-# --- P64 x P65: an added design step under a leader handover ----------------------------
+# --- P64 x P66: an added design step booked by a leader team ---------------------------
 
 
 _CHAIN = (
@@ -116,7 +114,7 @@ _CHAIN_LEADS = tuple(
 )
 
 
-def test_added_design_step_is_booked_per_week_leader_across_a_handover() -> None:
+def test_added_design_step_is_booked_by_the_whole_team() -> None:
     templates, leads = add_step(
         _CHAIN, _CHAIN_LEADS, workflow_id="PDD", letter="O", kind="design", after="PDD-A",
         weeks={c: 3 for c in ("A+", "A", "B", "C")},
@@ -125,41 +123,38 @@ def test_added_design_step_is_booked_per_week_leader_across_a_handover() -> None
         "PDD-A",
         "PDD-O",
     )
-    p = _p65_project("p", LeaderSpan("eng-a", 1, 33), LeaderSpan("eng-b", 34, None))
-    si = replace(_p65_si(p), workflow_steps=templates, lead_times=leads)
-    o = _both(si)["p"]  # greedy == CP-SAT, invariants (I70) clean
+    p = _p66_project("p", "eng-a", "eng-b")
+    si = replace(_p66_si(p), workflow_steps=templates, lead_times=leads)
+    o = _both(si)["p"]  # greedy == CP-SAT, invariants (I71) clean
+    team = (("eng-a", 1.0), ("eng-b", 0.5))
     cells = {
         s.step_id: (s.sequence_order, s.start_week, s.end_week, s.assigned_engineer_id,
-                    s.leader_segments)
+                    s.leader_team)
         for s in o.steps
     }  # fmt: skip
     assert cells == {
-        "PDD-A": (1, 31, 35, "eng-a", (("eng-a", 31, 33), ("eng-b", 34, 35))),
-        "PDD-O": (2, 36, 41, "eng-b", None),
-        "PDD-B": (3, 42, 45, "eng-b", None),
+        "PDD-A": (1, 31, 33, "eng-a", team),
+        "PDD-O": (2, 34, 35, "eng-a", team),
+        "PDD-B": (3, 36, 37, "eng-a", team),
     }
-    assert o.end_week == 45 and not o.left_out
+    assert o.end_week == 37 and not o.left_out
 
 
-def test_added_design_step_waits_for_a_free_scheduled_leader() -> None:
-    """Two projects share eng-c's rows; the second project's added O cannot
-    overlap the first project's design weeks (I1), and its own leader
-    schedule is honoured for every week of the span."""
+def test_added_design_step_waits_for_a_shared_team_member() -> None:
+    """Two teams share eng-c; the second team's steps (added O included)
+    cannot overlap the first team's design weeks (I1)."""
 
     templates, leads = add_step(
         _CHAIN, _CHAIN_LEADS, workflow_id="PDD", letter="O", kind="design", after="PDD-A",
         weeks={c: 1 for c in ("A+", "A", "B", "C")},
     )  # fmt: skip
-    first = _p65_project("p1", LeaderSpan("eng-c", 1, None))
-    second = _p65_project("p2", LeaderSpan("eng-c", 1, None), priority="P2")
-    si = replace(
-        _p65_si(first, second, engineers=(ENG_A, ENG_B, ENG_C)),
-        workflow_steps=templates,
-        lead_times=leads,
-    )
+    first = _p66_project("p1", "eng-c", "eng-a")
+    second = _p66_project("p2", "eng-c", "eng-b", priority="P2")
+    si = replace(_p66_si(first, second), workflow_steps=templates, lead_times=leads)
     by = _both(si)
     one = {s.step_id: (s.start_week, s.end_week) for s in by["p1"].steps}
     two = {s.step_id: (s.start_week, s.end_week) for s in by["p2"].steps}
-    # p1: A 31..34, O 35, B 36..37 (FTE 1.0). p2 waits for eng-c: 38..41, 42, 43..44.
-    assert one == {"PDD-A": (31, 34), "PDD-O": (35, 35), "PDD-B": (36, 37)}
-    assert two == {"PDD-A": (38, 41), "PDD-O": (42, 42), "PDD-B": (43, 44)}
+    # p1 at F = 2: A 31..32, O 33, B 34. p2 at F = 1.5 waits for eng-c:
+    # A ceil(4 / 1.5) = 3 (35..37), O 1 (38), B ceil(2 / 1.5) = 2 (39..40).
+    assert one == {"PDD-A": (31, 32), "PDD-O": (33, 33), "PDD-B": (34, 34)}
+    assert two == {"PDD-A": (35, 37), "PDD-O": (38, 38), "PDD-B": (39, 40)}

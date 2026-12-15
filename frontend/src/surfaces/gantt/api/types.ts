@@ -117,21 +117,19 @@ export interface GanttStepRow {
    *  recorded)", never with a week count. `status` stays the stored
    *  Not Started (R63-4). Never derived here. */
   passed: boolean;
-  /** P65 (ADR 0074, R65-8): the leader per week range of a design step whose
-   *  span crosses a leader handover; null otherwise (one leader for the whole
-   *  span). Served; the hover text lists it, nothing else reads it. */
-  leader_segments: GanttLeaderSegment[] | null;
+  /** P66 (ADR 0075, R66-8): the leaders booked together on a design step of a
+   *  team project, main leader first; null for a single leader. Served; the
+   *  hover text lists it, nothing else reads it. */
+  leader_team: GanttLeaderTeamMember[] | null;
   /** P65 (ADR 0074, R65-9): a frozen / fixed row whose span covers a week no
    *  leader covers (that week books nobody). Served; the hover text says so. */
   no_leader: boolean;
 }
 
-/** P65 (R65-8): one leader's weeks inside a step's span, INCLUSIVE. */
-export interface GanttLeaderSegment {
+/** P66 (R66-8): one member of a step's leader team. */
+export interface GanttLeaderTeamMember {
   engineer_id: string;
-  engineer_name: string;
-  from_week: number;
-  to_week: number;
+  name: string | null;
 }
 
 /** P40 (R40-2): served reason a step's pin cannot be set. */

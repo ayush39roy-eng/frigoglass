@@ -22,6 +22,7 @@ import type {
   WorkflowId,
 } from '@/types/enums';
 import type { Id } from '@/types/common';
+import type { LeaderTeamMember } from '@/lib/leader-team';
 
 /** `POST /projects` request body (→ `backend/schemas/project.py::ProjectCreateRequest`).
  *  Only `name` and `hub_id` are required — every other field may be filled in
@@ -30,7 +31,13 @@ export interface ProjectCreateRequest {
   name: string;
   external_code?: string | null;
   hub_id: Id;
+  /** One leader only (a team of exactly this engineer, R66-3). The form sends
+   *  `leader_engineer_ids` instead. */
   leader_engineer_id?: Id | null;
+  /** P66 (ADR 0075, R66-1…R66-3): the whole leader team, ordered; the first is
+   *  the main leader. [] = no leader. 1..8 distinct, active, eligible engineers
+   *  (422 `LEADER_DUPLICATE` / `LEADER_TEAM_TOO_LARGE` / `LEADER_INACTIVE`). */
+  leader_engineer_ids?: Id[];
   category?: ProjectCategory | null;
   type?: ProjectType | null;
   priority?: ProjectPriority | null;
@@ -102,9 +109,9 @@ export interface ProjectRead {
    *  by the seed / migration, not by a person. Shown as a "Provisional" badge
    *  next to the leader. Not writable; a PATCH to a different leader clears it. */
   leader_is_provisional: boolean;
-  /** P65 (ADR 0074, R65-1): the project has a leader schedule, so its single
-   *  leader is set there (the single-leader edit answers 422 LEADER_SCHEDULE_SET). */
-  has_leader_schedule: boolean;
+  /** P66 (ADR 0075, R66-1): the leader team, ordered; the first is the main
+   *  leader (`leader_engineer_id`). Empty when there is no leader. Served. */
+  leaders: LeaderTeamMember[];
   category: ProjectCategory | null;
   type: ProjectType | null;
   priority: ProjectPriority | null;

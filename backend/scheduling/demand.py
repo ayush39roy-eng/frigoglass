@@ -71,6 +71,7 @@ from scheduling.effort_split import (
     derive_project_effort,
 )
 from scheduling.invariants import InvariantViolation
+from scheduling.leaders import member_effort_shares
 from scheduling.passed import PassedStepRow, passed_step_ids
 from scheduling.types import (
     LAB_CONSUMPTION_PER_PROJECT_WEEK,
@@ -174,6 +175,11 @@ class LiveProjectRow:
     # demand. The default `None` keeps every pre-P42 caller unchanged; the
     # backend builder must pass the stored `projects.priority`.
     priority: str | None = None
+    # ADR 0075 (R66-9), read only by `compute_remaining_design_demand_by_engineer`:
+    # the main leader, and for a team of 2+ the members with their FTE in
+    # team order (`((engineer_id, fte), ...)`; empty for a single leader).
+    leader_engineer_id: str | None = None
+    leader_team: tuple[tuple[str, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -341,6 +347,40 @@ def compute_demand_load(projects: Iterable[LiveProjectRow]) -> DemandLoad:
         lab_full_year=dict(sorted(lab_year.items())),
         lab_remaining=dict(sorted(lab_rem.items())),
     )
+
+
+def compute_remaining_design_demand_by_engineer(
+    projects: Iterable[LiveProjectRow],
+) -> dict[str, Fraction]:
+    """R66-9 (ADR 0075): each engineer's share of the run-independent
+    remaining design demand (I25's `design_remaining` scope and `rem`).
+
+    - A single-leader project's remaining design weeks go to
+      `leader_engineer_id` (none when it has no leader).
+    - A leader team's are split across its members by `fte / F`
+      (`leaders.member_effort_shares`, exact); a member at FTE <= 0 takes
+      nothing. If no member has FTE > 0, the main leader takes it all.
+
+    Keys sorted; Σ over the engineers equals Σ `design_remaining` over the
+    projects that have a leader."""
+
+    out: dict[str, Fraction] = defaultdict(Fraction)
+    for p in sorted(projects, key=lambda r: r.project_id):
+        if p.status not in dc.SCHEDULABLE_STATUS_ORDER:
+            continue
+        if not (p.frozen or p.priority not in dc.NOT_SCHEDULED_PRIORITIES):
+            continue
+        passed = live_passed_step_ids(p)
+        rem = sum(
+            live_step_remaining_weeks(p, s, passed=passed) for s in p.steps if s.kind == "design"
+        )
+        shares = member_effort_shares(p.leader_team, rem) if p.leader_team else ()
+        if shares:
+            for eid, share in shares:
+                out[eid] += share
+        elif p.leader_engineer_id is not None:
+            out[p.leader_engineer_id] += Fraction(rem)
+    return dict(sorted(out.items()))
 
 
 def _exact(value: Decimal | float | int) -> Fraction:

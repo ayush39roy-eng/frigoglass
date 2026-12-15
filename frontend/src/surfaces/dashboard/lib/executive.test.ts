@@ -30,7 +30,7 @@ function wyRow(overrides: Partial<CompletingWithinYearRow> = {}): CompletingWith
 
 function regRow(overrides: Partial<ProjectFilterRow> = {}): ProjectFilterRow {
   return {
-    has_leader_schedule: false,
+    leaders: [],
     priority_applicable: true,
     project_id: 'p-2',
     project_name: 'Project Two',

@@ -16,7 +16,6 @@ import { ActivityPanel } from './components/activity-panel';
 import { AskAgentPanel } from './components/ask-agent-panel';
 import { DetailsPanel } from './components/details-panel';
 import { FilesPanel } from './components/files-panel';
-import { LeadersSection } from './components/leaders-section';
 import { ProgressPanel } from './components/progress-panel';
 import { WorkspaceEditHost } from './components/workspace-edit-host';
 import { WorkspaceHeader } from './components/workspace-header';
@@ -114,13 +113,6 @@ export default function ProjectWorkspacePage(): React.JSX.Element {
                   canEditDetails={canWrite && reg.write}
                   canEditScores={canWrite && matrix.write}
                   financialsVisible={reg.read}
-                />
-                {/* P65 (ADR 0074): the leader schedule; Super Admin edits, everyone reads. */}
-                <LeadersSection
-                  projectId={data.project.id}
-                  hubId={data.project.hub_id}
-                  currentLeaderId={data.project.leader_engineer_id}
-                  currentLeaderName={data.project.leader_engineer_name}
                 />
                 <ProgressPanel data={data} canWrite={canWrite} onSaveStage={saveStage} recalc={recalc} />
               </div>

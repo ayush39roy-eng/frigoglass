@@ -268,7 +268,9 @@ def leader_tails(
     - `design_rows`: `(engineer_id, end_week)` of every booked (non-skipped)
       design row of the run;
     - `project_leaders`: `(project_id, leader_engineer_id)` of the run's
-      projects; a leader engineer is one that leads at least one of them;
+      projects; a leader engineer is one that leads at least one of them.
+      ADR 0075: a project with a leader team may appear once per member;
+      every member then leads it (its far-finish counts for each);
     - `far_finish_project_ids`: the run's `far_finish` projects.
 
     Returns one entry per leader engineer with at least one booked design
@@ -278,12 +280,14 @@ def leader_tails(
     for engineer_id, end_week in design_rows:
         if end_week > tail.get(engineer_id, 0):
             tail[engineer_id] = end_week
-    leads: dict[str, str] = {pid: lid for pid, lid in project_leaders if lid is not None}
-    leaders = set(leads.values())
+    leads: dict[str, set[str]] = {}
+    for pid, lid in project_leaders:
+        if lid is not None:
+            leads.setdefault(pid, set()).add(lid)
+    leaders = {lid for lids in leads.values() for lid in lids}
     far: dict[str, int] = {}
     for pid in set(far_finish_project_ids):
-        lid = leads.get(pid)
-        if lid is not None:
+        for lid in leads.get(pid, ()):
             far[lid] = far.get(lid, 0) + 1
     limit = year_end(year_of(run_week) + 1)
     return tuple(
@@ -321,16 +325,21 @@ def tail_flags(
         if s.kind == "design"
         and not s.skipped
         and s.assigned_engineer_id is not None
-        and s.leader_segments is None
+        and s.leader_team is None
     ] + [
-        # ADR 0074 (R65-8): a row across a handover books each segment's leader.
-        (eid, seg_end)
+        # ADR 0075 (R66-8): a team row books every listed member.
+        (eid, s.end_week)
         for o in output.project_outcomes
         for s in o.steps
-        if s.kind == "design" and not s.skipped and s.leader_segments is not None
-        for eid, _seg_start, seg_end in s.leader_segments
+        if s.kind == "design" and not s.skipped and s.leader_team is not None
+        for eid, _fte in s.leader_team
     ]
-    leaders = [(p.project_id, p.leader_engineer_id) for p in schedule_input.projects]
+    # ADR 0075 (R66-8): every member of a leader team leads its project.
+    leaders = [
+        (p.project_id, lid)
+        for p in schedule_input.projects
+        for lid in (p.leader_team or (p.leader_engineer_id,))
+    ]
     return far, leader_tails(
         run_week=run_week,
         design_rows=design_rows,

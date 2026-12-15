@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { useForm, useWatch } from 'react-hook-form';
-import { Link } from 'react-router-dom';
 import { zodResolver } from '@hookform/resolvers/zod';
 
 import { Button } from '@/components/ui/button';
@@ -32,7 +31,7 @@ import { ScoringTagsField } from '@/components/shared/scoring-tags';
 import { canonicalScoringTags } from '@/lib/scoring-tags';
 import { ApiError } from '@/lib/api/client';
 import { apiErrorMessage } from '@/lib/api/error-messages';
-import { LEADER_SCHEDULE_LOCK_HINT, leadersSectionHref } from '@/lib/api/project-leaders';
+import { LEADER_TEAM_COPY, isLeaderTeamError, sameLeaderIds, servedLeaderIds } from '@/lib/leader-team';
 import { useCategoriesForHub, type Hub } from '@/lib/api/reference';
 import { useCategoryCatalogSnapshot } from '@/lib/category-catalog';
 import { hubPickerLabel } from '@/lib/hub-labels';
@@ -54,6 +53,7 @@ import {
 import { useEngineerOptions } from '../hooks/use-registration';
 import type { ProjectCreateRequest, ProjectRead } from '../api/types';
 import { BandRankField } from './band-rank-field';
+import { LeadersField } from './leaders-field';
 import { FormSubmitError } from './form-submit-error';
 import {
   missingRequiredFields,
@@ -248,7 +248,9 @@ export function ProjectForm({
   const Footer = radix ? DialogFooter : InlineFooter;
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [hubId, setHubId] = React.useState<string>(project?.hub_id ?? '');
-  const [leaderId, setLeaderId] = React.useState<string>(project?.leader_engineer_id ?? NONE);
+  // P66 (ADR 0075): the leader team, ordered; the first is the main leader.
+  const [initialLeaderIds] = React.useState<string[]>(() => (project ? servedLeaderIds(project) : []));
+  const [leaderIds, setLeaderIds] = React.useState<string[]>(initialLeaderIds);
   const [category, setCategory] = React.useState<string>(project?.category ?? NONE);
   const [type, setType] = React.useState<string>(project?.type ?? NONE);
   const [priority, setPriority] = React.useState<string>(project?.priority ?? NONE);
@@ -263,23 +265,20 @@ export function ProjectForm({
   const initialTags = React.useMemo(() => canonicalScoringTags(project?.scoring_tags ?? []), [project?.scoring_tags]);
   const [scoringTags, setScoringTags] = React.useState<ScoringTag[]>(initialTags);
 
-  const engineersQuery = useEngineerOptions(hubId || undefined);
-  // P65 (ADR 0074, R65-1): a project with a leader schedule (served
-  // `has_leader_schedule`) gets its leader from it; the single-leader picker is
-  // locked (the server 422s LEADER_SCHEDULE_SET).
-  const leaderLocked = mode === 'edit' && project?.has_leader_schedule === true;
   // P29: the served `leader_is_provisional` describes the SAVED leader only, so
-  // the badge goes as soon as another leader is picked (the server clears it on save).
+  // the badge goes as soon as the team changes (the server clears it on save).
   const provisionalLeader =
     project?.leader_is_provisional === true &&
     project.leader_engineer_id !== null &&
-    leaderId === project.leader_engineer_id;
+    sameLeaderIds(leaderIds, [project.leader_engineer_id]);
   // P9: category options depend on the hub's workflow (contract §6). P33-T14:
   // the hub's served list wins; the served global list narrowed to the hub's
   // workflow is the fallback while it loads. Options show the served label.
   const effectiveHubId = withRegister && hubIdOverride !== undefined ? hubIdOverride : hubId;
   const selectedHub = React.useMemo(() => hubs.find((h) => h.id === effectiveHubId), [hubs, effectiveHubId]);
   const categories = useCategoriesForHub(selectedHub);
+  // P66: the Leaders list follows the hub picked (the register section's in the drawer).
+  const engineersQuery = useEngineerOptions(effectiveHubId || undefined);
   const categoryOptions = categories.options;
   const categoryCatalog = useCategoryCatalogSnapshot();
   // A category from another workflow cannot survive a hub change (the server
@@ -337,7 +336,7 @@ export function ProjectForm({
   const dirty =
     textDirty ||
     hubId !== (project?.hub_id ?? '') ||
-    leaderId !== (project?.leader_engineer_id ?? NONE) ||
+    !sameLeaderIds(leaderIds, initialLeaderIds) ||
     category !== (project?.category ?? NONE) ||
     type !== (project?.type ?? NONE) ||
     priority !== (project?.priority ?? NONE) ||
@@ -353,7 +352,7 @@ export function ProjectForm({
   // only while its field still holds the value it had when the error was set,
   // so it clears as soon as the user changes that field.
   const requiredNow: Record<RequiredFieldKey, string> = {
-    leader_engineer_id: leaderId === NONE ? '' : leaderId,
+    leader_engineer_id: leaderIds.join('|'),
     category: category === NONE ? '' : category,
     type: type === NONE ? '' : type,
     tcogs_eur: normaliseText(watched.tcogs_eur).trim(),
@@ -400,6 +399,12 @@ export function ProjectForm({
       ? `Won't start before ${formatPlanWeek(typedStartWeek)}`
       : undefined;
 
+  // P66 (ADR 0075, R66-2): a 422 `LEADER_*` lands on the Leaders field while
+  // the team is still the one the server refused.
+  const [leaderRejected, setLeaderRejected] = React.useState<{ message: string; at: string } | null>(null);
+  const leaderServerError =
+    leaderRejected !== null && leaderRejected.at === leaderIds.join('|') ? leaderRejected.message : undefined;
+
   const effortError = (field: EffortField): string | undefined =>
     effortRejected?.field === field && effortRejected.at === normaliseText(watched[field]).trim()
       ? effortRejected.message
@@ -409,6 +414,7 @@ export function ProjectForm({
     setSubmitError(null);
     setEffortRejected(null);
     setStartWeekRejected(null);
+    setLeaderRejected(null);
     if (!effectiveHubId) {
       setSubmitError('Hub is required.');
       return;
@@ -418,7 +424,8 @@ export function ProjectForm({
       // Blank code -> null: `projects.external_code` is UNIQUE, '' would collide.
       external_code: values.external_code?.trim() || null,
       hub_id: effectiveHubId,
-      leader_engineer_id: leaderId === NONE ? null : leaderId,
+      // P66 (ADR 0075, R66-3): the whole team, in order ([] = no leader).
+      leader_engineer_ids: [...leaderIds],
       category: category === NONE ? null : (category as ProjectCategory),
       type: type === NONE ? null : (type as ProjectType),
       priority: priority === NONE ? null : (priority as ProjectPriority),
@@ -468,6 +475,11 @@ export function ProjectForm({
         setEffortRejected({ field, message: EFFORT_SPLIT_REJECTED_COPY, at: normaliseText(values[field]).trim() });
         setSubmitError('Nothing was saved. Lower the effort figure marked below.');
         requestAnimationFrame(() => document.getElementById(EFFORT_FIELD_IDS[field])?.focus());
+      } else if (err instanceof ApiError && isLeaderTeamError(err.code)) {
+        // P66 (R66-2): duplicate / too many / inactive leader.
+        setLeaderRejected({ message: apiErrorMessage(err, LEADER_TEAM_COPY.help), at: leaderIds.join('|') });
+        setSubmitError('Nothing was saved. Check the leaders marked below.');
+        requestAnimationFrame(() => document.getElementById('reg-leader')?.focus());
       } else if (startWeekErrorFromApi(err) !== null && requiredFieldErrorsFromApi(err) === null) {
         // ADR 0065 §3: a started status needs its start week (server's message).
         setStartWeekRejected({ message: startWeekErrorFromApi(err) ?? '', at: normaliseText(values.actual_start_week).trim() });
@@ -549,21 +561,16 @@ export function ProjectForm({
               </Select>
             </Field>
             )}
-            {withRegister ? null : (
+            {/* P66 (ADR 0075): the leader team, also in the drawer (its register
+                section no longer has a Leader field). Full width: a list. */}
             <Field
-              label="Leader"
+              label={LEADER_TEAM_COPY.label}
               htmlFor="reg-leader"
-              error={requiredError('leader_engineer_id')}
-              // P29 (ADR 0042 §7): the served flag, while the saved leader is still selected.
+              className="sm:col-span-2"
+              error={requiredError('leader_engineer_id') ?? leaderServerError}
+              // P29 (ADR 0042 §7): the served flag, while the saved leader alone is still the team.
               hint={
-                leaderLocked && project ? (
-                  <span data-testid="reg-leader-schedule-lock">
-                    {LEADER_SCHEDULE_LOCK_HINT}.{' '}
-                    <Link to={leadersSectionHref(project.id)} className="font-medium text-primary underline-offset-2 hover:underline">
-                      See the leaders
-                    </Link>
-                  </span>
-                ) : provisionalLeader ? (
+                provisionalLeader ? (
                   <span className="inline-flex flex-wrap items-center gap-1.5" data-testid="reg-leader-provisional">
                     <ProvisionalLeaderBadge />
                     <span aria-hidden="true">{PROVISIONAL_LEADER_NOTE}</span>
@@ -571,25 +578,17 @@ export function ProjectForm({
                 ) : undefined
               }
             >
-              <Select value={leaderId} onValueChange={setLeaderId} disabled={!hubId || leaderLocked}>
-                <SelectTrigger
-                  id="reg-leader"
-                  className="h-8"
-                  aria-invalid={requiredError('leader_engineer_id') ? true : undefined}
-                >
-                  <SelectValue placeholder={hubId ? 'Select a leader' : 'Select a hub first'} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NONE}>Unassigned</SelectItem>
-                  {(engineersQuery.data ?? []).map((e) => (
-                    <SelectItem key={e.id} value={e.id}>
-                      {e.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <LeadersField
+                id="reg-leader"
+                value={leaderIds}
+                onChange={setLeaderIds}
+                options={engineersQuery.data}
+                loading={engineersQuery.isPending}
+                served={project?.leaders ?? []}
+                hubSelected={!!effectiveHubId}
+                invalid={!!(requiredError('leader_engineer_id') ?? leaderServerError)}
+              />
             </Field>
-            )}
             <Field
               label="Category"
               htmlFor="reg-category"
@@ -1025,6 +1024,7 @@ function Field({
   required,
   requiredTitle,
   hint,
+  className,
   children,
 }: {
   label: React.ReactNode;
@@ -1035,10 +1035,11 @@ function Field({
   requiredTitle?: string | undefined;
   /** Helper text under the control (P9 planning fields; P29 provisional-leader badge). */
   hint?: React.ReactNode;
+  className?: string | undefined;
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <div className="flex flex-col gap-1">
+    <div className={cn('flex flex-col gap-1', className)}>
       <Label htmlFor={htmlFor} className="text-xs">
         {label}
         {required ? (

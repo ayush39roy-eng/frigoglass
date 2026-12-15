@@ -14,7 +14,7 @@ import type { PriorityMoveApi } from '@/components/shared/priority-move/priority
 import { hubsInScope } from '@/components/shared/hub-filter/hub-scope';
 import { ApiError } from '@/lib/api/client';
 import { CONFLICT_COPY, sendEditWithBase } from '@/lib/api/edit-conflict';
-import { leadersSectionHref } from '@/lib/api/project-leaders';
+import { withServedLeaderIds } from '@/lib/leader-team';
 import type { Hub } from '@/lib/api/reference';
 import { queryKeys } from '@/lib/query-keys';
 import { cn } from '@/lib/utils';
@@ -45,6 +45,7 @@ import { identityChanges } from '../lib/identity-patch';
 import { withoutConflictFields } from '../lib/register-edit';
 import {
   buildPopupPatch,
+  normaliseDraft,
   popupBase,
   popupChanged,
   popupPatchBase,
@@ -412,11 +413,21 @@ function EditBody({
       const startedFrom = opened ?? project;
       let refreshed: ProjectRead | undefined;
       const identity: ProjectUpdateRequest = identityChanges(rest, startedFrom);
+      // P66 (ADR 0075, R66-2): a changed leader team is checked against the
+      // project's hub, so a hub picked in the same Save goes with it in the
+      // PATCH (and leaves the register batch).
+      let regDraftToSave = regDraft;
+      const hubDraft = normaliseDraft(popupBaseValues, regDraft).hub_id;
+      if (identity.leader_engineer_ids !== undefined && hubDraft !== undefined) {
+        identity.hub_id = hubDraft;
+        regDraftToSave = withoutConflictFields(regDraft, ['hub_id']);
+      }
       if (Object.keys(identity).length > 0) {
         // P47 (ADR 0059): `base` = the form's starting values of the changed fields.
         const sent = await sendEditWithBase({
           body: identity,
-          original: startedFrom,
+          // P66: `base` of a changed team is the served team's ids.
+          original: withServedLeaderIds(startedFrom),
           send: (withBase) => updateMut.mutateAsync({ projectId: project.id, body: withBase }),
           ask: conflict.ask,
           onUseTheirs: async () => {
@@ -449,7 +460,7 @@ function EditBody({
       const patch = buildPopupPatch(
         project.id,
         popupBaseValues,
-        regDraft,
+        regDraftToSave,
         (steps.data?.steps ?? []).map((st) => st.step_code),
       );
       if (patch) {
@@ -519,8 +530,6 @@ function EditBody({
           endWeek={steps.data?.end_week ?? row?.end_week ?? null}
           errors={regErrors}
           projectLock={projectStepLock(project)}
-          // P65 (ADR 0074, R65-1): the served flag locks the single-leader field.
-          leaderSchedule={project.has_leader_schedule ? { href: leadersSectionHref(project.id) } : null}
         />
       }
       onOpenChange={(next) => {

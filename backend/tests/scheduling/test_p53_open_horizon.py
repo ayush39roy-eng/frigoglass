@@ -92,10 +92,7 @@ def _si(*projects: ProjectInput, **kw: object) -> ScheduleInput:
 def _chain(n: int, **kw: object) -> tuple[ProjectInput, ...]:
     """`n` P1 projects on one leader: 2 design weeks each, serial."""
 
-    return tuple(
-        base_project(project_id=f"p{i:03d}", name=f"P{i}", **kw)
-        for i in range(n)
-    )
+    return tuple(base_project(project_id=f"p{i:03d}", name=f"P{i}", **kw) for i in range(n))
 
 
 def _cp(si: ScheduleInput) -> tuple[scheduling.ScheduleOutput, scheduling.CpSatSolveInfo]:

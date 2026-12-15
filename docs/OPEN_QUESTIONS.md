@@ -1478,4 +1478,6 @@ A leader row records the share of the leader's time given to the project (e.g. 5
 **Assuming until answered:** shown only, not scheduled.
 **Who must answer:** owner.
 
+> **Answered 2026-12-13 (owner, ADR 0075):** no % of time. The project's leaders all work on it together, and the step is shorter in proportion. Closed.
+
 > **#8 register addition (2026-12-10, security gate S65-1):** each project's leader schedule (engineer, weeks, % of time) can be read by everyone who can read that project's Workspace. This is per-engineer allocation data, not utilisation, but it should be listed with the other engineer-level personal data in OQ #8.

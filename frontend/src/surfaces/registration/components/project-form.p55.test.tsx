@@ -24,7 +24,7 @@ const hubs: Hub[] = [
 
 function project(overrides: Partial<ProjectRead> = {}): ProjectRead {
   return {
-    has_leader_schedule: false,
+    leaders: [],
     priority_applicable: true,
     id: 'p9', name: 'Old cooler', external_code: null, hub_id: 'hub-1', leader_engineer_id: null, leader_is_provisional: false,
     category: null, type: null, priority: 'P2', status: 'In Queue', frozen: false, actual_start_week: 40, actual_end_week: null,

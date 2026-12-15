@@ -48,7 +48,7 @@ export const P40_GANTT_STEP_PIN_DEFAULTS: Pick<
   | 'room_start_week'
   | 'room_end_week'
   | 'passed'
-  | 'leader_segments'
+  | 'leader_team'
   | 'no_leader'
 > = {
   manual_start_week: null,
@@ -68,7 +68,7 @@ export const P40_GANTT_STEP_PIN_DEFAULTS: Pick<
   room_end_week: null,
   // P63 (API_CONTRACT_P63 §2): not a passed step.
   passed: false,
-  // P65 (ADR 0074, R65-8): one leader for the whole span.
-  leader_segments: null,
+  // P66 (ADR 0075, R66-8): a single leader (no team served).
+  leader_team: null,
   no_leader: false,
 };

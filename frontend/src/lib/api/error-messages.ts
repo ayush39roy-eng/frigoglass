@@ -74,17 +74,10 @@ export const API_ERROR_MESSAGES: Record<string, string> = {
   KIND_IN_USE: 'This step is still listed as an allowed stage on a chamber. Remove it from those chambers (Capacity Planning) before changing its kind away from Lab.',
   WORKFLOW_CHANGE_WITH_PROGRESS: 'Projects already have progress recorded on this workflow, so this change is refused. Clear or finish that progress first, or leave the step as it is.',
   BAD_CALENDAR: 'The leave and holiday days add up to the whole year. Reduce them so at least some working weeks remain.',
-  // P65 (ADR 0074, R65-1 / R65-2): the leader schedule (`PUT /projects/{id}/leaders`)
-  // and the single-leader edit on a project that has one.
-  LEADER_SCHEDULE_SET:
-    'This project has a leader schedule, so its leader is set there. A Super Admin changes it in the Leaders section of the project page.',
-  LEADER_RANGES_OVERLAP: 'The leaders’ weeks overlap. Each leader must end before the next one starts.',
-  LEADER_OPEN_NOT_LAST: 'Only the last leader (by weeks) can be open-ended.',
-  LEADER_BAD_RANGE:
-    'Each leader needs a From week, a To week on or after it (or Open on the last leader), and a % of time from 1 to 100.',
+  // P66 (ADR 0075, R66-2): the leader team (`leader_engineer_ids` on create / PATCH).
+  LEADER_DUPLICATE: 'The same engineer is listed twice in the leaders. Remove the duplicate.',
+  LEADER_TEAM_TOO_LARGE: 'A project can have at most 8 leaders.',
   LEADER_INACTIVE: 'One of the leaders is inactive. Choose an active engineer.',
-  LEADER_UNKNOWN: 'One of the leaders could not be found. Reload the page and choose again.',
-  LEADER_TOO_MANY: 'A project can have at most 8 leaders.',
   // Projects (P9 §6)
   CATEGORY_WORKFLOW_MISMATCH: "That category does not belong to this hub's workflow (OEM hubs use A-OEM / B-OEM / C-OEM).",
   // Workspace (P9 §7)

@@ -17,7 +17,7 @@ import {
 
 function row(id: string, over: Partial<ProjectFilterRow> = {}): ProjectFilterRow {
   return {
-    has_leader_schedule: false,
+    leaders: [],
     priority_applicable: true,
     project_id: id,
     project_name: `Project ${id}`,

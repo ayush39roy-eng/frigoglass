@@ -181,6 +181,12 @@ What is assertable at the pure-function level (2026-09-27 revision):
         row is zero-length at its marker week with no resource; I1 / I2 /
         I5 / I6 / I7 / I21 / I27 / I28 / I45 treat it as booking nothing and
         I12 weighs it as complete
+    I71 (P66, ADR 0075) a design row of a leader-team project carries
+        `leader_team` = the booked members (present, FTE > 0) and their run
+        FTE, `assigned_engineer_id` = the first of them; I1 books every listed
+        member in every week (`_Ctx.engineer_weeks`); a searched (Not
+        Started, non-fixed) row spans `ceil(d / Σ fte)` weeks in which every
+        member supplies; every other row carries no `leader_team`
     I13 (health badge), I14 (run immutability) and I17 (capacity supply) are
     API/DB-side invariants with nothing to assert on a `ScheduleOutput`; they
     are the workflow-auditor's to check against the live API (P9-T06).
@@ -216,6 +222,7 @@ so the *order* of violations returned is itself deterministic.
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -232,7 +239,7 @@ from scheduling.greedy import (
     project_queue_tier,
     run_greedy_sgs,
 )
-from scheduling.leaders import LeaderTimeline
+from scheduling.leaders import LeaderTeam, exact_fte
 from scheduling.passed import PassedStepRow, passing_step_ids
 from scheduling.types import (
     LAB_CONSUMPTION_PER_PROJECT_WEEK,
@@ -260,7 +267,6 @@ from scheduling.workflow import (
     STATUS_NOT_STARTED,
     CategoryMaps,
     ProjectPlan,
-    StepPlan,
     Workflow,
     analyse_project,
     booked_hold_weeks,
@@ -324,31 +330,26 @@ class _Ctx:
     # makes passed, derived from the **input** (`_input_passed_steps`), never
     # from the rows' `passed` flag or `analyse_project`. Empty without any.
     passed: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
-    # ADR 0074 (I70): the leader timeline of every project with a leader
-    # schedule, built from the input. Empty without any.
-    timelines: Mapping[str, LeaderTimeline] = field(default_factory=dict)
+    # ADR 0075 (I71): the leader team of every project with one, built from
+    # the input. Empty without any.
+    teams: Mapping[str, LeaderTeam] = field(default_factory=dict)
 
     def plan(self, project_id: str) -> ProjectPlan | None:
         return self.plans.get(project_id)
 
     def engineer_weeks(self, project_id: str, step: StepSchedule) -> list[tuple[str, range]]:
-        """ADR 0074 (R65-8): `(engineer_id, weeks)` a design row books: its
-        `effective_weeks` split by `leader_segments`, or all of them under
-        `assigned_engineer_id` when the row has no segments."""
+        """`(engineer_id, weeks)` a design row books: its `effective_weeks`
+        under `assigned_engineer_id`, or (ADR 0075, R66-8 / I71) under every
+        member listed in `leader_team`."""
 
         weeks = self.effective_weeks(project_id, step)
         if len(weeks) == 0:
             return []
-        if step.leader_segments is None:
-            if step.assigned_engineer_id is None:
-                return []
-            return [(step.assigned_engineer_id, weeks)]
-        out: list[tuple[str, range]] = []
-        for eid, a, b in step.leader_segments:
-            lo, hi = max(a, weeks.start), min(b, weeks.stop - 1)
-            if lo <= hi:
-                out.append((eid, range(lo, hi + 1)))
-        return out
+        if step.leader_team is not None:
+            return [(eid, weeks) for eid, _fte in step.leader_team]
+        if step.assigned_engineer_id is None:
+            return []
+        return [(step.assigned_engineer_id, weeks)]
 
     def is_passed(self, project_id: str, step_id: str) -> bool:
         """ADR 0072 (I68): R63-1 holds for the step on the run input."""
@@ -416,19 +417,6 @@ class _Ctx:
         plan = self.plans.get(project_id)
         sp = plan.steps.get(step.step_id) if plan is not None else None
         if (
-            sp is not None
-            and plan is not None
-            and project_id in self.timelines
-            and sp.step.kind == "design"
-            and sp.status in (STATUS_IN_PROGRESS, STATUS_BLOCKED)
-            and sp.remaining_span
-        ):
-            # ADR 0074: a scheduled-leader tail books from its tail start.
-            outcome = self.outcomes.get(project_id)
-            tail = None if outcome is None else _row_tail_start(self, plan, outcome, sp)
-            if tail is not None:
-                start = max(start, tail)
-        elif (
             sp is not None
             and sp.status in (STATUS_IN_PROGRESS, STATUS_BLOCKED)
             and sp.remaining_span
@@ -532,13 +520,13 @@ def _build_ctx(
     if pins:
         ctx = replace(ctx, pins=pins)
     engineers_by_id = {e.engineer_id: e for e in schedule_input.engineers}
-    timelines = {
-        pid: LeaderTimeline.of(projects[pid], engineers_by_id)
+    teams = {
+        pid: LeaderTeam.of(projects[pid], engineers_by_id)
         for pid in sorted(plans)
-        if projects[pid].leader_schedule
+        if projects[pid].leader_team
     }
-    if timelines:
-        ctx = replace(ctx, timelines=timelines)
+    if teams:
+        ctx = replace(ctx, teams=teams)
     return ctx, violations
 
 
@@ -681,7 +669,7 @@ def validate_invariants(
     violations.extend(_check_i64_lab_occupancy(ctx))
     violations.extend(_check_i67_partial_room(ctx))
     violations.extend(_check_i68_passed_steps(ctx))
-    violations.extend(_check_i70_leader_per_week(ctx))
+    violations.extend(_check_i71_leader_team(ctx))
     return tuple(violations)
 
 
@@ -742,7 +730,7 @@ def _check_i1_engineer_conflicts(ctx: _Ctx) -> list[InvariantViolation]:
         for step in outcome.steps:
             if step.kind != "design":
                 continue
-            # ADR 0074 (I70): a row across a handover books each segment's leader.
+            # ADR 0075 (I71): a team row books every listed member.
             for engineer_id, weeks in ctx.engineer_weeks(outcome.project_id, step):
                 bookings[engineer_id].append(
                     (outcome.project_id, step.step_id, weeks.start, weeks.stop - 1)
@@ -1982,7 +1970,7 @@ def _check_i16_completion_lines(ctx: _Ctx) -> list[InvariantViolation]:
                 bad("data-error project's expected_end_week must equal target_end_week")
             continue
         if plan is not None:
-            recomputed = unconstrained_end_week(plan, cw, ctx.timelines.get(pid))
+            recomputed = unconstrained_end_week(plan, cw)
             if outcome.unconstrained_end_week != recomputed:
                 bad(
                     f"unconstrained_end_week={outcome.unconstrained_end_week!r} but a recomputed "
@@ -2082,13 +2070,6 @@ def _check_i21_effective_duration_span(ctx: _Ctx) -> list[InvariantViolation]:
                     f"duration_weeks={step.duration_weeks} but its effective duration "
                     f"(override or lead time) is {sp.duration}"
                 )
-            timeline = ctx.timelines.get(pid)
-            if timeline is not None and sp.step.kind == "design":
-                # ADR 0074 (R65-5): the span follows the per-week leaders.
-                why = _scheduled_span_error(ctx, plan, outcome, sp, step, timeline)
-                if why is not None:
-                    bad(why)
-                continue
             if sp.status == STATUS_NOT_STARTED:
                 span = step.end_week - step.start_week + 1
                 if span != sp.span:
@@ -2132,113 +2113,82 @@ def _check_i21_effective_duration_span(ctx: _Ctx) -> list[InvariantViolation]:
     return violations
 
 
-def _row_tail_start(
-    ctx: _Ctx, plan: ProjectPlan, outcome: ProjectScheduleOutcome, sp: StepPlan
-) -> int | None:
-    """The tail start `max(cw, gate, actual_start)` of an In Progress /
-    Blocked row, from the output rows (as I21 derives it); None when a
-    predecessor row is missing (I5's to report)."""
+def _check_i71_leader_team(ctx: _Ctx) -> list[InvariantViolation]:
+    """I71 (ADR 0075, R66-5 / R66-6 / R66-8), from the input:
 
-    cw = ctx.schedule_input.current_week
-    project = ctx.projects[outcome.project_id]
-    by_id = {s.step_id: s for s in outcome.steps}
-    frontier = first_step_frontier(project, cw)
-    preds = [by_id.get(p) for p in sorted(sp.step.predecessor_ids)]
-    if any(r is None for r in preds):
-        return None
-    pred_end = max(r.end_week for r in preds if r is not None) if preds else frontier - 1
-    if plan.has_overlap or ctx.pinned_ids(outcome.project_id):
-        _g, release, rows = _row_releases(ctx, plan, outcome)
-        gate = _row_gate(ctx, plan, sp.step.step_id, release, rows)
-        if gate is None:
-            return None
-        pred_end = gate - 1
-    assert sp.actual_start_week is not None
-    return max(cw, pred_end + 1, sp.actual_start_week)
-
-
-def _scheduled_span_error(
-    ctx: _Ctx,
-    plan: ProjectPlan,
-    outcome: ProjectScheduleOutcome,
-    sp: StepPlan,
-    row: StepSchedule,
-    timeline: LeaderTimeline,
-) -> str | None:
-    """I21 for a design row of a project with a leader schedule (ADR 0074,
-    R65-5): a Not Started row's weeks are all usable and its summed FTE
-    first reaches the effort at `end_week`; an In Progress / Blocked tail ends
-    at `LeaderTimeline.fixed_end(tail start, remaining)`."""
-
-    if sp.status == STATUS_NOT_STARTED:
-        acc = Fraction(0)
-        for w in range(row.start_week, row.end_week + 1):
-            f = timeline.supply(w)
-            if f is None:
-                return f"week {w} of its span has no usable leader (R65-5)"
-            if acc >= sp.duration:
-                return (
-                    f"span {row.start_week}..{row.end_week} runs past the week its effort "
-                    f"{sp.duration} is done (R65-5)"
-                )
-            acc += f
-        if acc < sp.duration:
-            return (
-                f"span {row.start_week}..{row.end_week} supplies {acc} < its effort "
-                f"{sp.duration} (R65-5)"
-            )
-        return None
-    if sp.remaining == 0:
-        return None
-    tail = _row_tail_start(ctx, plan, outcome, sp)
-    if tail is None:
-        return None
-    expected = timeline.fixed_end(tail, sp.remaining)
-    if expected != row.end_week:
-        return (
-            f"{sp.status} tail from {tail} should end at {expected} for remaining "
-            f"{sp.remaining} at the per-week leaders, got end_week={row.end_week}"
-        )
-    return None
-
-
-def _check_i70_leader_per_week(ctx: _Ctx) -> list[InvariantViolation]:
-    """I70 (ADR 0074, R65-8 / R65-9): on a project with a leader schedule,
-    every booking design row reports `assigned_engineer_id = leader(start)`
-    and `leader_segments` = the maximal runs of `leader(w)` over its span
-    (None when one leader covers it all), so the engineer booked in each week
-    is `leader(w)`; `no_leader` is set exactly when a week the row occupies
-    has no covering leader. Every other row (and every row of a project
-    without a schedule) carries no segments and `no_leader = False`. "No
-    engineer on two design steps in one week" is I1, which reads the
-    segments (`_Ctx.engineer_weeks`)."""
+    - on a project with a leader team, every design row with an engineer
+      (searched, frozen, Done, pinned or an In Progress tail) carries
+      `leader_team` = the booked members (present in the input, FTE > 0;
+      all present ones when none is) with their input FTE, in team order,
+      or None when fewer than two are booked, and `assigned_engineer_id` =
+      the first booked member. I1 then books every listed member in every
+      week (`_Ctx.engineer_weeks`), so no member is on two design steps in a
+      week;
+    - a searched row (Not Started, not fixed: not frozen, pinned or passed)
+      spans exactly `ceil(d / Σ fte)` weeks over the listed members with FTE
+      > 0, exact decimals, and every listed member supplies (R38-1) in every
+      week of it;
+    - every other row (no team, not design, no engineer) carries no
+      `leader_team`, and no row sets the retired `no_leader` flag. A team of
+      0 or 1 therefore gives exactly the pre-ADR-0074 rows."""
 
     out: list[InvariantViolation] = []
+    engineers = {e.engineer_id: e for e in ctx.schedule_input.engineers}
     for outcome in sorted(ctx.schedule_output.project_outcomes, key=lambda o: o.project_id):
         pid = outcome.project_id
-        timeline = ctx.timelines.get(pid)
+        team = ctx.teams.get(pid)
+        plan = ctx.plans.get(pid)
         for row in sorted(outcome.steps, key=lambda r: (r.sequence_order, r.step_id)):
 
             def bad(msg: str, row: StepSchedule = row, pid: str = pid) -> None:
                 out.append(
                     InvariantViolation(
-                        "I70", f"project {pid!r} step {row.step_id!r}: {msg}", pid, row.step_id
+                        "I71", f"project {pid!r} step {row.step_id!r}: {msg}", pid, row.step_id
                     )
                 )
 
-            if timeline is None or row.kind != "design" or ctx.books_nothing(pid, row):
-                if row.leader_segments is not None or row.no_leader:
-                    bad("carries leader_segments / no_leader but books no scheduled leader")
+            if row.no_leader:
+                bad("sets the retired no_leader row flag (ADR 0075)")
+            if team is None or row.kind != "design" or row.assigned_engineer_id is None:
+                if row.leader_team is not None:
+                    bad("carries leader_team but books no leader team")
                 continue
-            expected = timeline.row_fields(row.start_week, row.end_week)
-            if (row.assigned_engineer_id, row.leader_segments) != expected:
+            expected = team.row_team()
+            if row.leader_team != expected:
+                bad(f"leader_team={row.leader_team!r} but the input's team books {expected!r}")
+            lead = team.lead
+            want_lead = None if lead is None else lead.engineer_id
+            if row.assigned_engineer_id != want_lead:
                 bad(
-                    f"books ({row.assigned_engineer_id!r}, {row.leader_segments!r}) but "
-                    f"leader(w) over {row.start_week}..{row.end_week} gives {expected!r}"
+                    f"assigned_engineer_id={row.assigned_engineer_id!r} but the team's first "
+                    f"booked member is {want_lead!r}"
                 )
-            gap = any(timeline.leader_at(w) is None for w in ctx.effective_weeks(pid, row))
-            if row.no_leader != gap:
-                bad(f"no_leader={row.no_leader} but an uncovered occupied week is {gap}")
+            sp = plan.steps.get(row.step_id) if plan is not None else None
+            if (
+                sp is None
+                or sp.status != STATUS_NOT_STARTED
+                or ctx.is_fixed(pid, row.step_id)
+                or ctx.is_pinned(pid, row.step_id)
+            ):
+                continue
+            member_ids = (
+                [eid for eid, _f in row.leader_team]
+                if row.leader_team is not None
+                else [row.assigned_engineer_id]
+            )
+            ftes = [engineers[eid].fte for eid in member_ids if eid in engineers]
+            rate = sum((exact_fte(f) for f in ftes if math.isfinite(f) and f > 0), Fraction(0))
+            span = row.end_week - row.start_week + 1
+            if rate > 0:
+                want = math.ceil(Fraction(row.duration_weeks) / rate)
+                if span != want:
+                    bad(
+                        f"spans {span} weeks but ceil(d / Σ fte) = ceil({row.duration_weeks} / "
+                        f"{rate}) = {want} (R66-5)"
+                    )
+            weeks = range(row.start_week, row.end_week + 1)
+            if not team.supplies(weeks):
+                bad(f"a member does not supply in some week of {weeks.start}..{weeks.stop - 1}")
     return out
 
 
@@ -2949,9 +2899,10 @@ def _check_i45_pins_placed(ctx: _Ctx) -> list[InvariantViolation]:
                     f"effort: it must stay eff={eff} (R40-3)",
                     sid,
                 )
+            team = ctx.teams.get(project.project_id)
             pin_leader = (
-                ctx.timelines[project.project_id].leader_at(row.start_week)
-                if project.project_id in ctx.timelines
+                (None if team.lead is None else team.lead.engineer_id)
+                if team is not None
                 else project.leader_engineer_id
             )
             if row.kind == "design" and row.assigned_engineer_id != pin_leader:
