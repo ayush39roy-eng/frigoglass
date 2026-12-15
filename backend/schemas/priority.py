@@ -31,6 +31,7 @@ from models.enums import (
 )
 from schemas.category import CategoryCodeOut
 from schemas.edit_conflict import EditBase
+from schemas.project_leaders import LeaderRef
 
 
 class DimensionPoints(BaseModel):
@@ -176,6 +177,9 @@ class PriorityMatrixRow(BaseModel):
     #: (so the UI can tell "withheld" from "no leader").
     leader_name: str | None
     leader_engineer_id: uuid.UUID | None
+    #: P66 (ADR 0075 R66-1): the leader team, ordered, main leader first;
+    #: `[]` = no leader.
+    leaders: list[LeaderRef]
     #: 1-based, by `weighted_score` descending (then name, then id), within
     #: the filtered set of `GET /priorities`. `null` when unscored, and always
     #: `null` on `GET /priorities/{id}` (no list to rank within).

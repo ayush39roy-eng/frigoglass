@@ -108,6 +108,7 @@ from services.project_filters import (
     score_ranks,
     search_predicate,
 )
+from services.project_leaders import served_leaders
 from services.score_versions import latest_score_versions
 from services.scoring_rubric import (
     UnknownDimensionKeyError,
@@ -172,6 +173,8 @@ def _build_row(
         status=project.status,
         leader_name=leader_name_if_self(project, current_user),
         leader_engineer_id=project.leader_engineer_id,
+        # P66 (ADR 0075): `Project.leaders`, loaded with the row.
+        leaders=served_leaders(project),
         rank=rank,
         has_score=is_scored(score),
         hard_gates=list(score.hard_gates) if score else [],

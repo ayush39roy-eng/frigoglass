@@ -126,6 +126,7 @@ from services.band_rank import (
     reconcile_band_rank,
     with_band_size,
 )
+from services.capacity_hubs import load_capacity_hub_map
 from services.categories import CategoryCatalog, check_category_code, load_catalog
 from services.category_type_filter import any_of, category_type_filter
 from services.edit_conflict import (
@@ -182,7 +183,15 @@ from services.project_hard_gates import (
     missing_hard_gate_field_names,
     missing_hard_gate_fields,
 )
-from services.project_leaders import ensure_no_leader_schedule
+from services.project_leaders import (
+    TEAM_FIELD,
+    check_reopen_team_active,
+    check_team_members,
+    load_team,
+    take_team_write,
+    team_audit_value,
+    write_team,
+)
 from services.project_steps import WorkflowChangeWithProgress, sync_project_steps
 from services.rate_limit import TokenBucketLimiter
 from services.register_steps import (
@@ -419,6 +428,8 @@ async def _lock_project_row_for_base(
     leader_ids: set[uuid.UUID] = set()
     if updates.get("leader_engineer_id") is not None:
         leader_ids.add(updates["leader_engineer_id"])
+    # P66 (ADR 0075 R66-3): every member of a written leader team.
+    leader_ids.update(updates.get(TEAM_FIELD) or ())
     if (
         "status" in updates
         and project.status in CLOSED_STATUSES
@@ -486,7 +497,10 @@ async def project_conflicts(
         return []
     pid = str(project.id)
     requested: dict[str, Any] = dict(updates)
-    flat_base: dict[str, Any] = {k: v for k, v in base.items() if k != "step_exclusions"}
+    flat_base: dict[str, Any] = {
+        k: v for k, v in base.items() if k not in ("step_exclusions", TEAM_FIELD)
+    }
+    team_conflicts = await _team_conflicts(db, project, base, updates)
     step_current: dict[str, Any] = {}
     wants_steps = step_edits is not None and (
         ("step_exclusions" in base and step_edits.exclusions)
@@ -518,16 +532,62 @@ async def project_conflicts(
             return (AuditRef("Project", pid, _excluded_step_changed(code)),)
         return (AuditRef("Project", pid, path_changed(name)),)
 
-    return find_conflicts(
-        entity="project",
-        entity_id=pid,
-        label=project.name,
-        base=flat_base,
-        requested={k: v for k, v in requested.items() if k in flat_base},
-        current=current,
-        refs=refs,
-        hub_id=project.hub_id,
-    )
+    return [
+        *find_conflicts(
+            entity="project",
+            entity_id=pid,
+            label=project.name,
+            base=flat_base,
+            requested={k: v for k, v in requested.items() if k in flat_base},
+            current=current,
+            refs=refs,
+            hub_id=project.hub_id,
+        ),
+        *team_conflicts,
+    ]
+
+
+def _team_changed(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> bool:
+    """P66: an audit row whose `leader_engineer_ids` changed, in order."""
+
+    if not isinstance(after, Mapping) or TEAM_FIELD not in after:
+        return False
+    old = before.get(TEAM_FIELD) if isinstance(before, Mapping) else None
+    return bool(old != after[TEAM_FIELD])
+
+
+def _team_ids_as_str(value: Any) -> list[str] | None:
+    if not isinstance(value, list | tuple):
+        return None
+    return [str(v) for v in value]
+
+
+async def _team_conflicts(
+    db: AsyncSession, project: Project, base: Mapping[str, Any], updates: Mapping[str, Any]
+) -> list[FieldConflict]:
+    """P66 (ADR 0075 R66-3, ADR 0059): `base.leader_engineer_ids` against the
+    stored team, compared **in order** (the first is the main leader, so a
+    reorder is a change). No conflict when the request asks for exactly the
+    stored team, or the stored team is still `base`."""
+
+    if TEAM_FIELD not in base or TEAM_FIELD not in updates:
+        return []
+    stored = team_audit_value(await load_team(db, project.id, project.leader_engineer_id))
+    wanted = _team_ids_as_str(updates[TEAM_FIELD])
+    if wanted == stored or _team_ids_as_str(base[TEAM_FIELD]) == stored:
+        return []
+    return [
+        FieldConflict(
+            entity="project",
+            entity_id=str(project.id),
+            label=project.name,
+            field=TEAM_FIELD,
+            your_value=wanted,
+            current_value=stored,
+            refs=(AuditRef("Project", str(project.id), _team_changed),),
+            hub_id=project.hub_id,
+        )
+    ]
 
 
 async def check_project_base(
@@ -726,6 +786,24 @@ async def create_project(
             detail="Cannot create a project for a hub outside your assigned hub scope.",
         )
     data = body.model_dump()
+    # P66 (ADR 0075 R66-1 … R66-3): the leader team (not a `Project`
+    # column); its first member becomes `leader_engineer_id`.
+    team_sent = "leader_engineer_ids" in body.model_fields_set
+    if team_sent and body.leader_engineer_ids is None:
+        raise CodedHTTPException(
+            HTTP_422, "NULL_NOT_ALLOWED", f"{TEAM_FIELD} may not be null"
+        )
+    if not team_sent:
+        data.pop(TEAM_FIELD, None)
+    elif "leader_engineer_id" not in body.model_fields_set:
+        # Only an explicitly sent `leader_engineer_id` must agree with it.
+        data.pop("leader_engineer_id", None)
+    team = take_team_write(data, None)
+    data.setdefault("leader_engineer_id", None)
+    if team is not None and team_sent:
+        body_leader = data["leader_engineer_id"]
+    else:
+        body_leader = body.leader_engineer_id
     missing = missing_hard_gate_field_names(data)
     if missing:
         raise hard_gate_error(
@@ -735,12 +813,8 @@ async def create_project(
     if mismatch is not None:
         raise mismatch
     # P56: the leader is optional; a given one must exist.
-    leader = (
-        await db.get(Engineer, body.leader_engineer_id)
-        if body.leader_engineer_id is not None
-        else None
-    )
-    if body.leader_engineer_id is not None and leader is None:
+    leader = await db.get(Engineer, body_leader) if body_leader is not None else None
+    if body_leader is not None and leader is None:
         raise CodedHTTPException(
             HTTP_422,
             "UNKNOWN_LEADER",
@@ -768,7 +842,22 @@ async def create_project(
     await lock_band_ranks(db)
     # P38 (I42, R38-5): the leader row `FOR SHARE`, then 422 `LEADER_INACTIVE`
     # for an inactive engineer.
-    await check_leader_write(db, None, {"leader_engineer_id": body.leader_engineer_id})
+    # P66 (R66-2): every member of a sent team `FOR SHARE` (with the main
+    # leader, R38-5), then the member checks.
+    team_engineers = (
+        await lock_engineers(db, team, share=True) if team_sent and team else {}
+    )
+    await check_leader_write(db, None, {"leader_engineer_id": body_leader})
+    if team_sent and team:
+        check_team_members(
+            team,
+            [],
+            team_engineers,
+            target_hub_id=hub.id,
+            target_category=body.category,
+            cmap=await load_capacity_hub_map(db),
+            category_workflow=(await load_catalog(db)).workflow_by_code,
+        )
     project = Project(
         **data, id=uuid.uuid4(), status=ProjectStatus.IN_QUEUE, schedule_stale=True
     )
@@ -785,6 +874,9 @@ async def create_project(
     await rederive_project_effort(
         db, project, trigger=TRIGGER_CREATE, actor_user_id=current_user.user_id, kinds=kinds
     )
+    if team_sent and team is not None and len(team) >= 2:
+        await db.flush()
+        await write_team(db, project.id, team)
     # ADR 0038: every tag of a new project is a not-set -> set transition.
     await apply_tag_prefill(
         db, project, before=[], after=project.scoring_tags, principal=current_user
@@ -809,7 +901,12 @@ async def create_project(
             entity_id=str(project.id),
             hub_id=project.hub_id,
             before_state=None,
-            after_state=project_audit_state(project),
+            after_state={
+                **project_audit_state(project),
+                TEAM_FIELD: team_audit_value(
+                    team if team is not None else ([body_leader] if body_leader else [])
+                ),
+            },
         )
     )
     await db.commit()
@@ -989,11 +1086,17 @@ async def stage_project_update(
             )
 
     for key in ("name", "hub_id", "status", "delay_weeks", "carry_over",
-                "certification_testing_required", "scoring_tags"):
+                "certification_testing_required", "scoring_tags", TEAM_FIELD):
         if key in updates and updates[key] is None:
             raise CodedHTTPException(
                 HTTP_422, "NULL_NOT_ALLOWED", f"{key} may not be null"
             )
+    # P66 (ADR 0075 R66-1 … R66-3): the stored team and the team this write
+    # asks for (None = not touched). `leader_engineer_ids` is popped here
+    # and its first member set as `leader_engineer_id` (422
+    # `LEADER_TEAM_TOO_LARGE` / `LEADER_DUPLICATE` / `LEADER_IDS_MISMATCH`).
+    stored_team = await load_team(db, project.id, project.leader_engineer_id)
+    team = take_team_write(updates, project.leader_engineer_id)
 
     # ADR 0015: the priority is applied last, as a priority move.
     new_priority: ProjectPriority | None = updates.pop("priority", project.priority)
@@ -1044,12 +1147,31 @@ async def stage_project_update(
     if actual_end_error is not None:
         raise actual_end_error
 
+    # P66 (R66-2, R38-5): every member of the written team `FOR SHARE`
+    # (with the main leader, in id order) before the checks.
+    team_engineers = await lock_engineers(db, team, share=True) if team else {}
     # P38 (I42, R38-4): before anything is written.
     await check_leader_write(db, project, updates)
-    # P65 (ADR 0074 R65-1): a project with a leader schedule changes its
-    # leader through `PUT /projects/{id}/leaders` only (422
-    # `LEADER_SCHEDULE_SET`). After the leader's `FOR SHARE` (R38-5).
-    await ensure_no_leader_schedule(db, project, updates)
+    target_category_for_team = (
+        updates["category"] if "category" in updates else project.category
+    )
+    if team:
+        check_team_members(
+            team,
+            stored_team,
+            team_engineers,
+            target_hub_id=target_hub.id,
+            target_category=target_category_for_team,
+            cmap=await load_capacity_hub_map(db),
+            category_workflow=(await load_catalog(db)).workflow_by_code,
+        )
+    elif team is None and (
+        project.status in CLOSED_STATUSES
+        and updates.get("status", project.status) not in CLOSED_STATUSES
+    ):
+        # R38-4 for the other members of a stored team on a reopen.
+        await check_reopen_team_active(db, project, stored_team)
+    team_changed = team is not None and list(team) != list(stored_team)
 
     target_category = updates["category"] if "category" in updates else project.category
     mismatch = _category_mismatch(target_hub, target_category, await load_catalog(db))
@@ -1111,7 +1233,7 @@ async def stage_project_update(
         if name in SCHEDULE_INPUT_FIELDS
     )
     leader_before = project.leader_engineer_id
-    if (
+    if team_changed or (
         "leader_engineer_id" in updates
         and updates["leader_engineer_id"] != project.leader_engineer_id
     ):
@@ -1156,6 +1278,17 @@ async def stage_project_update(
             db, project, status_before=status_before, priority_before=project.priority
         )
     await db.flush()
+    if team_changed:
+        # P66 (R66-1 / R66-3): the rows of a team of 2+ (none for 0 / 1),
+        # under the project row lock (after the engineers', R38-5). A team
+        # change is a scheduler input like the single leader.
+        await db.execute(
+            select(Project.id).where(Project.id == project.id).with_for_update()
+        )
+        assert team is not None
+        await write_team(db, project.id, team)
+        project.schedule_stale = True
+        schedule_inputs_changed = True
     if project.leader_engineer_id != leader_before:
         # P38 (R38-6): every leader change, on every path.
         await record_leader_change(
@@ -1226,6 +1359,10 @@ async def stage_project_update(
             db, project, before=tags_before, after=project.scoring_tags, principal=current_user
         )
     after_state = project_audit_state(project)
+    if team is not None:
+        # P66 (R66-3): the old and new team, in order.
+        before_state[TEAM_FIELD] = team_audit_value(stored_team)
+        after_state[TEAM_FIELD] = team_audit_value(team)
     # Contract P33 E4: the per-step template copy before / after.
     copy_changes = merge_copy_changes(*template_copy)
     if copy_changes:

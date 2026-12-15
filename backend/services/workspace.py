@@ -316,6 +316,10 @@ def row_span_fte(
     # ADR 0074 (R65-8): a span across a leader handover has no single FTE.
     if getattr(run_step, "leader_segments", None):
         return None
+    # ADR 0075 (R66-5): a team row runs at its stored `F` (`span_fte`); a
+    # row without one is not re-derived from a single engineer.
+    if getattr(run_step, "leader_team", None):
+        return float(run_step.span_fte) if run_step.span_fte is not None else None
     if run_step.span_fte is not None:
         return float(run_step.span_fte)
     if fte_by_engineer is None:

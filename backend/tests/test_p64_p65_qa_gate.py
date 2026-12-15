@@ -12,8 +12,8 @@ tests (ADR 0073 R64-1 / R64-8 / R64-11; ADR 0074 R65-1).
   (`GET /gantt`), the register popup (`GET /projects/{id}/register-steps`)
   and the Matrix's category timelines (`GET /workflow-settings/
   category-timelines`).
-- R65-1: the PUT leaders write is Super Admin only for every non-SA role
-  that can reach it, and a read-only role can still GET the schedule.
+- R65-1 (retired by ADR 0075, P66-T03): the PUT leaders write is gone (405)
+  for every role, and a read-only role can still GET the team.
 """
 
 from __future__ import annotations
@@ -36,7 +36,6 @@ from models.enums import (
     SolverType,
     WorkflowStepStatus,
 )
-from models.project import Project
 from models.project_leader import ProjectLeader
 from models.workflow import ProjectWorkflowStep, WorkflowLeadTime, WorkflowStepTemplate
 from scheduling.greedy import run_greedy_sgs
@@ -255,13 +254,13 @@ async def test_project_registered_after_the_add_gets_category_weeks_and_readers_
         assert steps_t[-1]["code"] == "PDD-P"
 
 
-# --- R65-1: PUT leaders is Super Admin only; readers may GET --------------------------------
+# --- R65-1 retired by ADR 0075 (P66-T03): PUT leaders is gone; readers may GET the team ---
 
 
 @pytest.mark.parametrize(
     "role", [RoleName.PORTFOLIO_MANAGER, RoleName.HUB_PLANNER, RoleName.EXECUTIVE_VIEWER]
 )
-async def test_put_leaders_refused_for_non_super_admin_writes_nothing(db_session, role) -> None:
+async def test_put_leaders_is_gone_and_writes_nothing(db_session, role) -> None:
     greece, lead = await _world(db_session)
     p = await stepped_project(db_session, greece, name="Lead sched", leader=lead,
                               category=ProjectCategory.B)  # fmt: skip
@@ -273,18 +272,16 @@ async def test_put_leaders_refused_for_non_super_admin_writes_nothing(db_session
                   "rows": [{"engineer_id": str(lead.id), "from_week": 1, "to_week": None}]},
         )  # fmt: skip
         got = await client.get(f"/projects/{p.id}/leaders")
-    assert resp.status_code == 403, resp.text
+    assert resp.status_code == 405, resp.text
     stored = (
         (await db_session.execute(select(ProjectLeader).where(ProjectLeader.project_id == p.id)))
         .scalars()
         .all()
     )
     assert stored == []
-    await db_session.refresh(p)
-    assert isinstance(p, Project) and p.has_leader_schedule is False
     # Reading stays open to the roles that can see the Workspace.
     if got.status_code == 200:
-        assert got.json()["rows"] == []
+        assert got.json()["leaders"] == [{"engineer_id": str(lead.id), "name": lead.name}]
     else:
         assert got.status_code in (403, 404)
 

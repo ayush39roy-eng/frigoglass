@@ -238,6 +238,7 @@ class _RowView:
     start_week: int
     end_week: int
     leader_segments: Any
+    leader_team: Any
 
 
 async def run_leader_tails(
@@ -262,28 +263,31 @@ async def run_leader_tails(
                 ScheduleRunProjectStep.skipped,
                 ScheduleRunProjectStep.start_week,
                 ScheduleRunProjectStep.leader_segments,
+                ScheduleRunProjectStep.leader_team,
             ).where(
                 ScheduleRunProjectStep.schedule_run_id == run.id,
                 or_(
                     ScheduleRunProjectStep.assigned_engineer_id.is_not(None),
                     ScheduleRunProjectStep.leader_segments.is_not(None),
+                    ScheduleRunProjectStep.leader_team.is_not(None),
                 ),
             )
         )
     ).all()
     design_rows: list[tuple[str, int]] = []
     latest: dict[uuid.UUID, tuple[int, uuid.UUID]] = {}
-    for pid, step_id, eid, end_week, skipped, start_week, segments in steps:
+    for pid, step_id, eid, end_week, skipped, start_week, segments, team in steps:
         if skipped or kinds.get(step_id) != WorkflowStepKind.DESIGN:
             continue
-        # ADR 0074 (R65-8): each segment's leader up to its own last week.
-        spans = (
-            [(e, to) for e, _, to in row_engineer_spans(
-                _RowView(eid, start_week, end_week, segments)
-            )]
-            if segments
-            else ([(eid, end_week)] if eid is not None else [])
-        )
+        # ADR 0074 (R65-8): each segment's leader up to its own last week;
+        # ADR 0075 (R66-8): every team member to the row's end (the main
+        # leader first, so it stays the project's latest leader).
+        spans = [
+            (e, to)
+            for e, _, to in row_engineer_spans(
+                _RowView(eid, start_week, end_week, segments, team)
+            )
+        ]
         for leader, last in spans:
             design_rows.append((str(leader), last))
             if pid not in latest or last > latest[pid][0]:

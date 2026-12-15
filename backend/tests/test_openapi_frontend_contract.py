@@ -228,9 +228,10 @@ _NULLABILITY_ALLOWLIST: dict[tuple[str, str], str] = {
 #: P62-T05 mirrored every P62-T04 room-weeks field (docs/API_CONTRACT_P62.md
 #: §3–§5) and emptied this list.
 _PENDING_FRONTEND_FIELDS: dict[tuple[str, str], str] = {
-    # Empty: P65-T04 follow-up added `has_leader_schedule` (ProjectRead,
-    # ProjectFilterRow, WorkspaceProject via ProjectRead) and GanttStepRow
-    # `no_leader` to the frontend mirrors.
+    # P66-T03 (ADR 0075 R66-1): the leader team on the Matrix and Gantt
+    # project rows; mirrored by P66-T04 or a follow-up.
+    ("PriorityMatrixRow", "leaders"): "P66-T04 frontend mirror",
+    ("GanttProjectRow", "leaders"): "P66-T04 frontend mirror",
 }
 
 
@@ -433,8 +434,8 @@ CONTRACT_TABLE: list[tuple[Path, str, str, str]] = [
     # `overlap_weeks` and gains `plan_weeks` / `gap_weeks` / `own_effort`;
     # mirrored by P33-T15.
     (_GANTT_TS, "GanttStepRow", "GanttStepRow", "exact"),
-    # P65 (ADR 0074 R65-8): a design row's leader per span segment.
-    (_GANTT_TS, "GanttLeaderSegment", "GanttLeaderSegment", "exact"),
+    # P66 (ADR 0075 R66-8): one member of a design row's leader team.
+    (_GANTT_TS, "GanttLeaderTeamMember", "LeaderRef", "exact"),
     (_GANTT_TS, "GanttProjectRow", "GanttProjectRow", "exact"),
     (_GANTT_TS, "GanttResponse", "GanttResponse", "exact"),
     # P13-T13 (docs/API_CONTRACT_P13.md §7).

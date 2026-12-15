@@ -48410,3 +48410,87 @@ Fixes from "[2026-11-23] QA — urgent end-to-end What-if planner test". Not com
   - vitest: 2723 passed, 1 failed. The failure is the known `app.test` timeline navigation.
   - Axe: 0 violations at every impact on the Leaders field.
 - **Hygiene:** no commit, and no index change (one accidental `git rm` was unstaged straight away).
+
+## [2026-12-15] P66-T03 — backend: leader team (ADR 0075 R66-1…R66-11, I71), migration p75a (backend-builder; not committed)
+- **Migration `p75a_leader_team`** (down `p74a_project_leaders`; single head):
+  - Reads the ADR 0074 rows first, then drops the CHECKs `time_pct_range` / `week_range` and the columns `from_week` / `to_week` / `time_pct`.
+  - Then converts them per R66-11 (pure `convert_schedule`):
+    - distinct members in `from_week` order, with the current leader moved to the front;
+    - inactive members dropped;
+    - 2 or more left → rows `(position 0..n-1)` and `leader_engineer_id = team[0]`;
+    - 1 left → no rows, and `leader_engineer_id` is that member;
+    - 0 left → no rows, and the leader is kept.
+  - Each converted project gets one `project.update` audit row (actor NULL, `cause = "migration_p75a"`, before `leader_schedule_engineer_ids`, after `leader_engineer_ids`). Schedulable projects get `schedule_stale = true`.
+  - **No `project_leader_history` row is written by the migration** (no plan clock). This only matters when the stored current leader was inactive or not in its schedule.
+  - Adds `position` SMALLINT NOT NULL with CHECK 0..7 and UNIQUE `(project_id, position)` and `(project_id, engineer_id)`.
+  - Adds `schedule_run_project_steps.leader_team` JSONB NULL. `leader_segments` / `no_leader` are kept (I14).
+  - The downgrade deletes the team rows, because a team cannot be written as week ranges. The main leader stays.
+  - Tested: up / down / up with real p74a rows (team / one left / none left / inactive engineer).
+- **Model / reads:**
+  - `ProjectLeader(project_id, engineer_id, position)`.
+  - `Project.has_leader_schedule` is removed. `Project.leaders` is a correlated JSONB column_property: team rows by position, else the single leader, else `[]`.
+  - Served as `leaders: list[LeaderRef{engineer_id, name}]` on:
+    - `ProjectRead` (so also `ProjectListItem`, `WorkspaceProject`, the create / PATCH / submit / freeze responses);
+    - `ProjectFilterRow` (`/dashboard/projects`);
+    - `GanttProjectRow` and `PriorityMatrixRow` (the last two listed as pending frontend fields).
+  - `GET /projects/{id}/leaders` returns `{project_id, leader_engineer_id, leaders}`.
+  - `PUT /projects/{id}/leaders` and `LEADER_SCHEDULE_SET` are removed (PUT gives 405).
+- **Writes** (`services/project_leaders.py`, `api/routers/projects.py`):
+  - Create and PATCH accept `leader_engineer_ids: list[UUID]` (payload cap 100).
+  - Checks before any write:
+    - `NULL_NOT_ALLOWED` for null;
+    - `LEADER_TEAM_TOO_LARGE` (> 8);
+    - `LEADER_DUPLICATE`;
+    - `LEADER_IDS_MISMATCH` when an explicitly sent `leader_engineer_id` ≠ `ids[0]`.
+  - Then all members are locked `FOR SHARE`, followed by `check_leader_write` (main leader).
+  - Then, for **added** members only (a kept member is not re-checked, as R38-4):
+    - `UNKNOWN_LEADER`;
+    - `LEADER_INACTIVE`;
+    - `LEADER_NOT_IN_CAPACITY_HUB` (target hub);
+    - `LEADER_CAT_NOT_ALLOWED` (`greedy._cat_not_allowed` on the target hub / category; skipped when the category is null).
+  - On a reopen without a team write, any inactive stored member gives `LEADER_INACTIVE`.
+  - Writing the team:
+    - takes the project row `FOR UPDATE`, then replaces the rows;
+    - sets `leader_is_provisional = false` and `schedule_stale` (a scheduler input);
+    - writes the R38-6 history row when the main leader changes;
+    - adds `leader_engineer_ids` (old / new) to the `project.update` audit;
+    - follows the same recalc path as the other fields.
+  - `base.leader_engineer_ids` is compared **in order**, so a reorder conflicts. `normalise()` sorts lists, so this has a custom check, with a 409 field `leader_engineer_ids`.
+  - **Single-field `leader_engineer_id`:** a different value means a team of exactly that engineer. **Re-sending the stored main leader keeps the team** (a deliberate guard so round-tripping clients don't shrink it). The register batch inherits this.
+- **Engine input / persistence:**
+  - `ProjectInput.leader_team` is the stored team only when `team[0] == leader_engineer_id`, else `()`.
+  - The run row stores `leader_team = [{engineer_id, fte}]` from `StepSchedule.leader_team`.
+  - `span_fte` on a team row is `F = Σ fte > 0` (None if ≥ 10). The Workspace `row_span_fte` reads it.
+  - `EngineerInput.inactive_weeks` is no longer filled.
+  - `demand_load` fills `LiveProjectRow.leader_engineer_id` / `leader_team` (with FTEs) for R66-9.
+- **Load per member (R66-8)** (`services/run_row_leaders.py`, `run_step_effort.engineer_effort_for_rows`):
+  - A team row books every member for the whole span. The split is `fte / F` for each week of the row's own spread (even, or the In Progress tail split). Frozen, pinned and live-Done rows split `1 / k`.
+  - Old ADR 0074 segment rows keep the P65-R01 per-week split. Single rows are unchanged.
+  - Used by:
+    - Capacity engineer utilisation and the utilisation matrix busy weeks;
+    - Planning resource load;
+    - engineer status (`_remaining_design_load`, `active_run_books_after`);
+    - `books_engineer_filter` (JSONB `@>` on `leader_team` as well);
+    - delivery tails;
+    - the priority-preview own scope.
+  - **Gantt:** `GanttStepRow.leader_team: [LeaderRef] | null` replaces `leader_segments`. Old segment rows serve their distinct segment leaders. `no_leader` is kept.
+  - **Exports:** the Gantt export column `leader_team` ("Leaders", `Name (main), Name`). In list exports, `leaders` is flattened to `Name, Name`.
+- **Deactivation (R66-10):**
+  - `open_projects_stmt` excludes projects with team rows, so they are not in the popup or token.
+  - The handler locks the open team projects (`team_projects_stmt`) `FOR UPDATE` after the popup rows, with the same scope rule (403 out of scope). `drop_member` then runs for each: the member is removed, the next member is promoted to main (with a history row), it writes one audit row with `cause = "engineer_deactivated"`, sets stale, and adds the project to the run's changed set.
+- **Tests:**
+  - New `tests/test_p66_leader_team.py` (32).
+  - Removed `tests/test_p65_project_leaders.py` and `tests/test_p65_leader_runs.py`.
+  - Adjusted:
+    - `test_p64_p65_qa_gate.py` (the PUT test now expects 405 and the GET team);
+    - `test_p20` field list (`leader_team`);
+    - `test_p33` canonical pops;
+    - the OpenAPI contract: the `GanttLeaderSegment` row became `GanttLeaderTeamMember` ↔ `LeaderRef`; the `PriorityMatrixRow` / `GanttProjectRow` `leaders` entries are pending.
+- **Verify:**
+  - Full backend: 4384 passed, 2 failed, both known and pre-existing:
+    - `test_migrations` table count: 45 vs a stale 38; p75a adds no table;
+    - `test_p20::test_gantt_step_row_contract`: `pin_lapsed` / `pin_clearable`.
+  - p15 / p21 passed this time.
+  - ruff is clean apart from pre-existing E501s. mypy is clean on the touched modules.
+- **Hosted DB:** p75a converts real Render rows on deploy (owner-sanctioned in P66-T01). It writes audit rows and stale flags.
+- No commit. One accidental `git rm --cached` of the two P65 test files was reset straight away; the index is otherwise untouched.

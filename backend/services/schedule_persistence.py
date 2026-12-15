@@ -102,12 +102,7 @@ from scheduling.workflow import canonical_categories, is_valid_fte
 from services import plan_clock
 from services.categories import load_catalog
 from services.notifications import generate_schedule_change_notifications
-from services.project_leaders import (
-    engine_leader_spans,
-    engineer_inactive_weeks,
-    load_leader_schedules,
-    segments_json,
-)
+from services.project_leaders import load_teams, team_json, team_rate
 from services.schedule_readiness import missing_input_fields
 from services.schedule_stale import clear_stale_for_run
 from services.scheduling_settings import horizon_weeks_for
@@ -286,6 +281,18 @@ def _project_step_timing(
             key=lambda t: t.step_id,
         )
     )
+
+
+def _engine_team(
+    leader_engineer_id: uuid.UUID | None, team: tuple[uuid.UUID, ...]
+) -> tuple[str, ...]:
+    """`ProjectInput.leader_team` (ADR 0075 R66-1): the stored team of 2+
+    when its first member is the main leader, else `()` (the engine accepts
+    nothing else; the writes keep the two in step)."""
+
+    if len(team) < 2 or team[0] != leader_engineer_id:
+        return ()
+    return tuple(str(e) for e in team)
 
 
 async def build_schedule_input_from_db(
@@ -476,10 +483,10 @@ async def build_schedule_input_from_db(
                 )
             )
 
-    # ADR 0074 (P65, R65-4): each project's leader schedule, `()` without
-    # rows (the default, omitted from the hashed form, so such a project's
-    # input and plan are unchanged).
-    leader_schedules = await load_leader_schedules(db, [p.id for p in project_rows])
+    # ADR 0075 (P66, R66-1 / R66-4): each project's leader team of 2+, main
+    # leader first; `()` for 0 / 1 leader (the default, omitted from the
+    # hashed form, so such a project's input and plan are unchanged).
+    leader_teams = await load_teams(db, [p.id for p in project_rows])
     projects = tuple(
         ProjectInput(
             project_id=str(p.id),
@@ -518,20 +525,10 @@ async def build_schedule_input_from_db(
                 workflow_id_for_hub(p.hub.is_oem),
                 template_workflow,
             ),
-            leader_schedule=engine_leader_spans(leader_schedules.get(p.id, ())),
+            leader_team=_engine_team(p.leader_engineer_id, leader_teams.get(p.id, ())),
         )
         for p in project_rows
     )
-    # ADR 0074 (R65-5 "supplies at w"): the inactive week ranges of every
-    # engineer named in a schedule (the engine reads them only for those
-    # projects). Inactive engineers stay out of the input (I43), so their
-    # weeks have no usable leader; an active engineer's closed periods
-    # (deactivated, then reactivated) become `(d + 1, r)`. Engineers in no
-    # schedule keep `()`, so the hashed input is unchanged for them.
-    inactive_weeks = await engineer_inactive_weeks(
-        db, {uuid.UUID(s.engineer_id) for spans in leader_schedules.values() for s in spans}
-    )
-
     engineers = tuple(
         EngineerInput(
             engineer_id=str(e.id),
@@ -542,7 +539,6 @@ async def build_schedule_input_from_db(
             # ADR 0042 §5 (P29-T06): not on the capacity roster = booked but
             # never supply (the what-if engine sums counted engineers only).
             counts_in_capacity=e.counts_in_capacity,
-            inactive_weeks=inactive_weeks.get(e.id, ()),
         )
         for e in engineer_rows
     )
@@ -630,9 +626,15 @@ def run_step_span_fte(
         return None
     if step.assigned_engineer_id is None:
         return None
-    # ADR 0074 (R65-8): a span across a handover has one FTE per segment.
-    if step.leader_segments:
-        return None
+    # ADR 0075 (R66-5 / R66-8): a team row runs at `F = Σ fte` of its
+    # booked members (stored so the Workspace span reads `ceil(d / F)`);
+    # None when it does not fit the column (`Numeric(3, 2)`).
+    team = getattr(step, "leader_team", None)
+    if team:
+        if any(sp.step_id == step.step_id and sp.status == "Done" for sp in project.step_progress):
+            return None
+        rate = team_rate(team)
+        return rate if rate is not None and rate < 10 else None
     if any(sp.step_id == step.step_id and sp.status == "Done" for sp in project.step_progress):
         return None
     fte = fte_by_engineer.get(step.assigned_engineer_id)
@@ -845,10 +847,11 @@ async def persist_schedule_output(
                     lab_hold_weeks=step.lab_hold_weeks,
                     # ADR 0072 (R63-2 / I68): the engine's passed flag, as-is.
                     passed=step.passed,
-                    # ADR 0074 (R65-8 / R65-9): the leader per span segment
-                    # (None = one leader) and the uncovered-week flag.
-                    leader_segments=segments_json(step.leader_segments, fte_by_engineer),
-                    no_leader=step.no_leader,
+                    # ADR 0075 (R66-8): the members booked and their FTE at
+                    # run time (None = a single leader). `leader_segments`
+                    # (ADR 0074) is no longer written by new runs.
+                    leader_team=team_json(getattr(step, "leader_team", None)),
+                    no_leader=bool(getattr(step, "no_leader", False)),
                 )
             )
             if sync_live_workflow_steps:

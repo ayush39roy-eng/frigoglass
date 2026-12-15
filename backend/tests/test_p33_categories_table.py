@@ -358,9 +358,9 @@ async def test_builder_passes_the_table_and_default_inputs_stay_byte_identical(
     for project in pre_p33["projects"]:
         # P40 (R40-12): `step_pins` is omitted from the canonical form when empty.
         project.pop("step_pins", None)
-        # P65 (ADR 0074 R65-4): `leader_schedule` too (no rows = as before).
-        assert project.get("leader_schedule") in ((), [])
-        project.pop("leader_schedule", None)
+        # P66 (ADR 0075 R66-4): `leader_team` too (no team = as before).
+        assert project.get("leader_team") in ((), [], None)
+        project.pop("leader_team", None)
         # P53 (R53-2b): `actual_end_week` is omitted from the canonical form at None.
         if project.get("actual_end_week") is None:
             project.pop("actual_end_week", None)
@@ -369,9 +369,10 @@ async def test_builder_passes_the_table_and_default_inputs_stay_byte_identical(
             # P62 (ADR 0071): omitted from the canonical form at None.
             if row.get("lab_hold_weeks") is None:
                 row.pop("lab_hold_weeks", None)
-    # P65: an engineer's empty `inactive_weeks` is omitted too.
+    # P65: an engineer's empty `inactive_weeks` is omitted too (while the
+    # engine still has the field).
     for eng in pre_p33["engineers"]:
-        assert eng.get("inactive_weeks") in ((), [])
+        assert eng.get("inactive_weeks") in ((), [], None)
         eng.pop("inactive_weeks", None)
     # P62: a lead time's `lab_hold_weeks` too (None on every non-lab step).
     for lt in pre_p33["lead_times"]:

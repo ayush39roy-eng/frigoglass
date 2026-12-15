@@ -18,7 +18,6 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     case,
-    exists,
     literal,
     select,
 )
@@ -284,11 +283,11 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         .scalar_subquery()
     )
     if TYPE_CHECKING:
-        #: P65 (ADR 0074 R65-1): the project has leader-schedule rows, so its
-        #: single leader is written through `PUT /projects/{id}/leaders` only.
-        #: A read-only correlated EXISTS mapped below the class (it needs
-        #: `Project.id`); it loads with the row, like `workflow_id`.
-        has_leader_schedule: Mapped[bool]
+        #: P66 (ADR 0075 R66-1): the ordered leader team as served,
+        #: `[{"engineer_id": str, "name": str}]` (main leader first; `[]` for
+        #: no leader). A read-only correlated subquery mapped below the class
+        #: (it needs `Project.id`); it loads with the row, like `workflow_id`.
+        leaders: Mapped[list[dict[str, str]]]
 
     # --- ADR 0035 (P24-T01): charter fields from the client workbook --------
     #: The workbook's `Plant/OEM`, `Requesting Department` and `Product Type`
@@ -406,14 +405,37 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         return f"<Project {self.id} {self.name!r} status={self.status}>"
 
 
-def _map_has_leader_schedule() -> None:
+def _map_leaders() -> None:
+    """P66 (ADR 0075 R66-1): `Project.leaders`, the ordered leader team as
+    served (`[{"engineer_id": str, "name": str}]`, main leader first), loaded
+    with every Project row as one correlated subquery, like `workflow_id`:
+    the `project_leaders` rows of a team of 2+, else the single
+    `leader_engineer_id`, else `[]`. Read-only; refreshed with the row."""
+
+    from sqlalchemy import func
+    from sqlalchemy.dialects.postgresql import aggregate_order_by
+
+    from models.engineer import Engineer
     from models.project_leader import ProjectLeader
 
-    Project.has_leader_schedule = column_property(
-        exists()
-        .where(ProjectLeader.project_id == Project.id)
-        .correlate_except(ProjectLeader)
+    member = func.jsonb_build_object(
+        literal("engineer_id"), Engineer.id, literal("name"), Engineer.name
     )
+    team = (
+        select(func.jsonb_agg(aggregate_order_by(member, ProjectLeader.position)))
+        .select_from(ProjectLeader)
+        .join(Engineer, Engineer.id == ProjectLeader.engineer_id)
+        .where(ProjectLeader.project_id == Project.id)
+        .correlate_except(ProjectLeader, Engineer)
+        .scalar_subquery()
+    )
+    single = (
+        select(func.jsonb_build_array(member))
+        .where(Engineer.id == Project.leader_engineer_id)
+        .correlate_except(Engineer)
+        .scalar_subquery()
+    )
+    Project.leaders = column_property(func.coalesce(team, single, func.jsonb_build_array()))
 
 
-_map_has_leader_schedule()
+_map_leaders()

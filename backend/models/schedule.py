@@ -202,7 +202,8 @@ class ScheduleRunProjectStep(Base):
     passed: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
-    #: P65 (ADR 0074 R65-8, I70, migration `p74a`): when a design row's span
+    #: P65 (ADR 0074 R65-8, I70, migration `p74a`; retired by ADR 0075, kept
+    #: for runs stored before p75a, I14): when a design row's span
     #: crosses a leader handover, the leader per segment,
     #: `[{"engineer_id": str, "from_week": int, "to_week": int}]` (absolute
     #: weeks, inclusive). NULL otherwise (one leader for the whole span, the
@@ -216,6 +217,16 @@ class ScheduleRunProjectStep(Base):
     #: leader-schedule row covers; that week books nobody. False on older rows.
     no_leader: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
+    )
+    #: P66 (ADR 0075 R66-8, I71, migration `p75a`): on a design row of a
+    #: project with a leader team (2+ members), the members booked for every
+    #: week of the span and their FTE at run time,
+    #: `[{"engineer_id": str, "fte": float}]`, main leader first. NULL for a
+    #: single leader (the row's `assigned_engineer_id`) and on rows written
+    #: before p75a (`leader_segments` then still applies to old ADR 0074
+    #: rows, I14). `none_as_null`: no team is SQL NULL, never JSON `null`.
+    leader_team: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
     )
 
     schedule_run: Mapped[ScheduleRun] = relationship(back_populates="project_steps")

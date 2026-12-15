@@ -91,11 +91,7 @@ from services.engineer_status import (
 from services.hub_scope import hub_scope_filter, is_hub_in_scope
 from services.plan_clock import PlanClock, get_plan_clock
 from services.priority_move import decide_auto_recalc_batch, dispatch_auto_recalc_batch
-from services.project_leaders import (
-    LEADER_SCHEDULE_SET,
-    LEADER_SCHEDULE_SET_MESSAGE,
-    projects_with_leader_schedule,
-)
+from services.project_leaders import drop_member, team_projects_stmt
 from services.rate_limit import TokenBucketLimiter
 
 router = APIRouter(prefix="/engineers", tags=["capacity-planning", "engineers"])
@@ -578,6 +574,23 @@ async def deactivate_engineer(
     if projects_out_of_scope(current_user, projects):
         await db.rollback()
         raise _out_of_scope_projects()
+    # ADR 0075 (R66-10): the open projects whose leader team (2+) has this
+    # engineer, `FOR UPDATE` in id order after the popup's rows. They are not
+    # in the popup: the engineer is removed from each team below.
+    team_projects: list[Project] = list(
+        (
+            await db.execute(
+                team_projects_stmt(engineer.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if projects_out_of_scope(current_user, team_projects):
+        await db.rollback()
+        raise _out_of_scope_projects()
 
     fresh_ids = [p.id for p in projects]
     token = led_projects_token(fresh_ids)
@@ -604,19 +617,9 @@ async def deactivate_engineer(
     # --- Per-row checks (422, with the row index). -------------------------------
     by_id = {p.id: p for p in projects}
     errors: list[dict[str, Any]] = []
-    # P65 (ADR 0074 R65-1): a project with a leader schedule changes its
-    # current leader through `PUT /projects/{id}/leaders` only. Its rows are
-    # locked above (`FOR UPDATE`), and a leaders PUT locks this engineer
-    # `FOR SHARE` first, so the set cannot change under this check.
-    scheduled = await projects_with_leader_schedule(db, by_id)
     for index, row in enumerate(body.reassignments):
         project = by_id[row.project_id]
         leader_id = row.leader_engineer_id
-        if project.id in scheduled:
-            errors.append(
-                _row_error(index, LEADER_SCHEDULE_SET, LEADER_SCHEDULE_SET_MESSAGE)
-            )
-            continue
         if leader_id is None:
             if project.frozen:
                 errors.append(
@@ -706,6 +709,16 @@ async def deactivate_engineer(
             warnings.append(DeactivationWarning(project_id=project.id, code="NOT_IN_CAPACITY_HUB"))
         if category_not_allowed(project, target, cmap, category_workflow):
             warnings.append(DeactivationWarning(project_id=project.id, code="CAT_NOT_ALLOWED"))
+
+    # ADR 0075 (R66-10): out of every leader team, silently; the next member
+    # becomes main leader when this engineer was. One `project.update` audit
+    # row each (`cause = "engineer_deactivated"`).
+    for project in team_projects:
+        dropped = await drop_member(
+            db, project, engineer.id, actor_user_id=current_user.user_id, clock=clock
+        )
+        if dropped.schedulable:
+            schedulable_changed.append(project)
 
     engineer_after = engineer_audit_state(engineer)
     engineer_after["deactivated_by_user_id"] = str(current_user.user_id)

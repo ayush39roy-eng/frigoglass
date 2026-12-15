@@ -144,6 +144,7 @@ from services.priority_applicability import (
     served_priority_label,
 )
 from services.project_cards import build_project_cards
+from services.project_leaders import served_leaders
 from services.text_search import project_search_filter
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
@@ -1126,8 +1127,8 @@ async def analytics_projects(
                 region=p.hub.lab_region,
                 leader_name=_leader_name_if_self(p, current_user),
                 leader_engineer_id=p.leader_engineer_id,
-                # P65: `Project.has_leader_schedule`, loaded with the row.
-                has_leader_schedule=p.has_leader_schedule,
+                # P66 (ADR 0075): `Project.leaders`, loaded with the row.
+                leaders=served_leaders(p),
                 current_step_code=stage.step_id if stage is not None else None,
                 current_step_name=stage.step_name if stage is not None else None,
                 end_week=outcome.projected_end_week if outcome is not None else None,

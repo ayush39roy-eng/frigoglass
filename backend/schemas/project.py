@@ -40,6 +40,7 @@ from models.enums import (
 from models.project import canonical_tags
 from schemas.category import CategoryCode, CategoryCodeOut
 from schemas.edit_conflict import EditBase
+from schemas.project_leaders import LEADER_IDS_PAYLOAD_CAP, LeaderRef
 
 
 def _distinct_tags(tags: list[ScoringTag]) -> list[ScoringTag]:
@@ -105,6 +106,14 @@ class ProjectCreateRequest(BaseModel):
         return blank_external_code_to_none(value)
     hub_id: uuid.UUID
     leader_engineer_id: uuid.UUID | None = None
+    #: P66 (ADR 0075 R66-1 … R66-3): the leader team, ordered, the first is
+    #: the main leader. When `leader_engineer_id` is sent too it must equal
+    #: the first entry (422 `LEADER_IDS_MISMATCH`). 422 `LEADER_DUPLICATE`,
+    #: `LEADER_TEAM_TOO_LARGE` (> 8), `LEADER_INACTIVE`, `UNKNOWN_LEADER`,
+    #: `LEADER_NOT_IN_CAPACITY_HUB`, `LEADER_CAT_NOT_ALLOWED`.
+    leader_engineer_ids: list[uuid.UUID] | None = Field(
+        default=None, max_length=LEADER_IDS_PAYLOAD_CAP
+    )
     #: P33-T07 (ADR 0047): a `categories.code`; existence and the hub's
     #: workflow are checked against the table by the router (contract B3).
     category: CategoryCode | None = None
@@ -167,6 +176,15 @@ class ProjectUpdateRequest(BaseModel):
         return blank_external_code_to_none(value)
     hub_id: uuid.UUID | None = None
     leader_engineer_id: uuid.UUID | None = None
+    #: P66 (ADR 0075 R66-3): the FULL new leader team, ordered, the first is
+    #: the main leader (`[]` = no leader; `null` is a 422
+    #: `NULL_NOT_ALLOWED`). Same checks as on create; `base` field name
+    #: `leader_engineer_ids` (ADR 0059, compared in order). A
+    #: `leader_engineer_id` alone that differs from the stored main leader
+    #: means a team of exactly that engineer.
+    leader_engineer_ids: list[uuid.UUID] | None = Field(
+        default=None, max_length=LEADER_IDS_PAYLOAD_CAP
+    )
     #: P33-T07 (ADR 0047): a `categories.code`; existence and the hub's
     #: workflow are checked against the table by the router (contract B3).
     category: CategoryCode | None = None
@@ -223,11 +241,11 @@ class ProjectRead(BaseModel):
     #: migration (least-loaded eligible engineer of the capacity hub), not by a
     #: person. Cleared when a PATCH changes `leader_engineer_id`.
     leader_is_provisional: bool
-    #: P65 (ADR 0074 R65-1): the project has a leader schedule, so
-    #: `leader_engineer_id` is server-set and written only through
-    #: `PUT /projects/{id}/leaders` (a PATCH that changes it is 422
-    #: `LEADER_SCHEDULE_SET`).
-    has_leader_schedule: bool
+    #: P66 (ADR 0075 R66-1): the leader team, ordered, main leader first
+    #: (`leaders[0].engineer_id == leader_engineer_id`); `[]` = no leader;
+    #: one entry for a single leader. Names are served to every reader
+    #: (ADR 0028).
+    leaders: list[LeaderRef]
     category: CategoryCodeOut | None
     type: ProjectType | None
     #: The STORED priority (ADR 0067: kept, and round-tripped by edit forms,

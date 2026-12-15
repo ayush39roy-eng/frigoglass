@@ -153,7 +153,7 @@ from services.project_filters import (
     leader_name_if_self,
     search_predicate,
 )
-from services.project_leaders import served_leader_segments
+from services.project_leaders import served_leader_team, served_leaders
 from services.rate_limit import TokenBucketLimiter
 from services.run_row_leaders import books_engineer_filter
 from services.schedule_readiness import served_outcome_label
@@ -408,7 +408,8 @@ async def get_gantt(
             own = Project.id.in_(
                 select(ScheduleRunProjectStep.project_id).where(
                     ScheduleRunProjectStep.schedule_run_id == active_run.id,
-                    # ADR 0074 (R65-8): as assignee or segment leader.
+                    # ADR 0074 / 0075 (R66-8): as assignee, segment leader
+                    # or team member.
                     books_engineer_filter(own_engineer_id),
                 )
             )
@@ -700,9 +701,10 @@ async def get_gantt(
                     **_pin_fields(step.step_template_id, step, actual),
                     # ADR 0072 (R63-3, contract P63): the run row's flag.
                     passed=bool(step.passed),
-                    # ADR 0074 (R65-8): the leader per segment, if any.
-                    leader_segments=served_leader_segments(
-                        step.leader_segments, engineer_names
+                    # ADR 0075 (R66-8): the team booked on the row, if any
+                    # (old runs: the ADR 0074 segment leaders).
+                    leader_team=served_leader_team(
+                        step.leader_team, step.leader_segments, engineer_names
                     ),
                     no_leader=bool(step.no_leader),
                 )
@@ -756,7 +758,7 @@ async def get_gantt(
                         ),
                         span_fte=None,
                         **pin,
-                        leader_segments=None,
+                        leader_team=None,
                         no_leader=False,
                     )
                 )
@@ -794,6 +796,8 @@ async def get_gantt(
                 type=project.type,
                 leader_name=leader_name_if_self(project, current_user),
                 leader_engineer_id=project.leader_engineer_id,
+                # P66 (ADR 0075): `Project.leaders`, loaded with the row.
+                leaders=served_leaders(project),
                 design_weeks=design_weeks,
                 lab_weeks=lab_weeks,
                 total_weeks=total_weeks,

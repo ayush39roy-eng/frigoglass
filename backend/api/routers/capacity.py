@@ -155,12 +155,8 @@ from services.hub_scope import (
 )
 from services.lab_hold import run_row_held_weeks, run_row_lab_weeks
 from services.plan_clock import PlanClock, get_plan_clock
-from services.run_row_leaders import (
-    books_engineer_filter,
-    row_weeks_by_engineer,
-    split_weekly,
-)
-from services.run_step_effort import weekly_effort_for_rows
+from services.run_row_leaders import books_engineer_filter, row_weeks_by_engineer
+from services.run_step_effort import engineer_effort_for_rows
 
 router = APIRouter(prefix="/capacity", tags=["capacity"])
 
@@ -820,10 +816,12 @@ async def utilization_matrix(
             select(ScheduleRunProjectStep).where(
                 ScheduleRunProjectStep.schedule_run_id == active_run.id,
                 # ADR 0074 (R65-8): a row whose start week has no leader may
-                # still book its segments' leaders.
+                # still book its segments' leaders; ADR 0075 (R66-8): a team
+                # row books every member.
                 or_(
                     ScheduleRunProjectStep.assigned_engineer_id.is_not(None),
                     ScheduleRunProjectStep.leader_segments.is_not(None),
+                    ScheduleRunProjectStep.leader_team.is_not(None),
                 ),
                 # ADR 0072 (I68): never on a passed row; explicit all the same.
                 ScheduleRunProjectStep.passed.is_(False),
@@ -843,7 +841,8 @@ async def utilization_matrix(
 
     busy_weeks_by_engineer: dict[uuid.UUID | None, set[int]] = defaultdict(set)
     for step in eng_steps:
-        # ADR 0074 (R65-8): each segment's weeks for its own leader.
+        # ADR 0074 (R65-8): each segment's weeks for its own leader; ADR 0075
+        # (R66-8): every team member for the whole span.
         for eid, weeks in row_weeks_by_engineer(step).items():
             busy_weeks_by_engineer[eid].update(weeks)
 
@@ -939,7 +938,7 @@ async def engineer_utilization(
             await db.execute(
                 select(ScheduleRunProjectStep).where(
                     ScheduleRunProjectStep.schedule_run_id == active_run.id,
-                    # ADR 0074 (R65-8): or a leader of one of its segments.
+                    # ADR 0074 / 0075 (R66-8): or a segment leader / team member.
                     books_engineer_filter([e.id for e in engineers]),
                     ScheduleRunProjectStep.skipped.is_(False),
                     ScheduleRunProjectStep.passed.is_(False),
@@ -949,23 +948,19 @@ async def engineer_utilization(
         design_steps = [
             s for s in steps if kinds.get(s.step_template_id) == WorkflowStepKind.DESIGN
         ]
-        effort = await weekly_effort_for_rows(db, active_run, design_steps)
+        # R66-8 / R65-8: each engineer's share of each row, week by week
+        # (`engineer_effort_for_rows`); a single row is all its assignee's.
+        effort = await engineer_effort_for_rows(db, active_run, design_steps)
         for step in design_steps:
-            row_effort = effort.get(step.id, {})
-            if not step.leader_segments:
-                if step.assigned_engineer_id is None:
-                    continue
-                totals[step.assigned_engineer_id] += step.duration_weeks
-                cells = booked[step.assigned_engineer_id]
-                for week, value in row_effort.items():
+            for eid, weekly in effort.get(step.id, {}).items():
+                cells = booked[eid]
+                for week, value in weekly.items():
                     cells[week] += value
-                continue
-            # ADR 0074 (R65-8): each week's effort to that week's leader, and
-            # the leader's share of the row's effort to their total.
-            for eid, parts in split_weekly(step, row_effort.items()).items():
-                for week, value in parts:
-                    booked[eid][week] += value
-                totals[eid] += sum(v for _, v in parts)
+                if not step.leader_segments and not step.leader_team:
+                    # Unchanged single-leader total (the row's effort).
+                    totals[eid] += step.duration_weeks
+                else:
+                    totals[eid] += sum(weekly.values())
 
     calendar_by_hub = {
         c.hub_id: c for c in (await db.execute(select(HubWorkCalendar))).scalars().all()

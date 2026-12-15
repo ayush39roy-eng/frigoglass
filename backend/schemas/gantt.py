@@ -29,17 +29,7 @@ from models.enums import (
 from schemas.category import CategoryCodeOut
 from schemas.dashboard import ScheduleOutcome
 from schemas.edit_conflict import EditBase
-
-
-class GanttLeaderSegment(BaseModel):
-    """P65 (ADR 0074 R65-8): one leader's part of a design row's span
-    (absolute weeks, inclusive)."""
-
-    engineer_id: uuid.UUID
-    #: ADR 0028: served to every reader of the row.
-    engineer_name: str
-    from_week: int
-    to_week: int
+from schemas.project_leaders import LeaderRef
 
 
 class GanttStepRow(BaseModel):
@@ -171,15 +161,15 @@ class GanttStepRow(BaseModel):
     #: False on rows of runs persisted before migration p72a and on unplaced
     #: rows.
     passed: bool = False
-    #: P65 (ADR 0074 R65-8, I70): when the active run's design row crosses a
-    #: leader handover, the leader per segment, in week order; the row's
-    #: `assigned_engineer_name` is the leader at its start. null when one
-    #: leader covers the whole span, on non-design and unplaced rows, and on
-    #: rows of runs persisted before migration p74a.
-    leader_segments: list[GanttLeaderSegment] | None
-    #: P65 (ADR 0074 R65-9): the active run's design row occupies a week no
-    #: leader covers (a frozen / fixed span across a schedule gap); that week
-    #: books nobody. False on unplaced rows and on runs before p74a.
+    #: P66 (ADR 0075 R66-8, I71): on a design row of a project with a leader
+    #: team, every member booked for the whole span, main leader first (the
+    #: row's `assigned_engineer_name`). null for a single leader, on
+    #: non-design and unplaced rows. A row of a run stored before p75a with
+    #: ADR 0074 handover segments lists its segment leaders in week order.
+    leader_team: list[LeaderRef] | None
+    #: P65 (ADR 0074 R65-9): a row of a run stored before p75a occupies a week
+    #: no leader covered; that week booked nobody. False on unplaced rows and
+    #: on runs before p74a; new runs set it only when the engine flags it.
     no_leader: bool
 
 
@@ -227,6 +217,9 @@ class GanttProjectRow(BaseModel):
     #: (so the UI can tell "withheld" from "no leader").
     leader_name: str | None
     leader_engineer_id: uuid.UUID | None
+    #: P66 (ADR 0075 R66-1): the leader team, ordered, main leader first;
+    #: `[]` = no leader.
+    leaders: list[LeaderRef]
     #: Σ of the active run's booked effective durations (`user override ??
     #: effort ?? lead time`, ADR 0019 / ADR 0041 R4) over the project's
     #: non-skipped steps of that kind —

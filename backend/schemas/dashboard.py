@@ -27,6 +27,7 @@ from schemas.delivery import (
     LeftOutReason,
     TailWarningsOut,
 )
+from schemas.project_leaders import LeaderRef
 
 
 class PipelineTotals(BaseModel):
@@ -316,9 +317,9 @@ class ProjectFilterRow(BaseModel):
     #: the caller. `leader_engineer_id` is an id, not a name, and is served.
     leader_name: str | None
     leader_engineer_id: uuid.UUID | None
-    #: P65 (ADR 0074 R65-1): the project has a leader schedule; its leader is
-    #: changed through `PUT /projects/{id}/leaders` only.
-    has_leader_schedule: bool
+    #: P66 (ADR 0075 R66-1): the leader team, ordered, main leader first;
+    #: `[]` = no leader (the register shows "Name +2" for a team of 3).
+    leaders: list[LeaderRef]
     #: First workflow step that is neither Done nor skipped (the active run's
     #: skipped flag, else the ADR 0007 rule) — `services.project_cards`.
     current_step_code: str | None

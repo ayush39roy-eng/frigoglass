@@ -52,6 +52,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import domain_constants as dc
+from models.engineer import Engineer
 from models.enums import LabRegion, ProjectPriority, ProjectStatus
 from models.hub import Hub
 from models.project import Project, workflow_id_for_hub
@@ -63,6 +64,7 @@ from scheduling.demand import (
     LiveStepRow,
     compute_demand_load,
 )
+from services.project_leaders import load_teams
 from services.workflow_durations import own_effort_kinds, run_input_lead_and_override
 
 
@@ -206,6 +208,22 @@ async def load_live_project_rows(
     for s in (await db.execute(step_stmt)).scalars():
         steps[s.project_id].append(s)
 
+    # ADR 0075 (R66-9): the main leader and, for a team of 2+, the members
+    # with their FTE, so the engine's per-engineer demand split can read them.
+    teams = await load_teams(db, [p.id for p in projects])
+    member_ids = {e for team in teams.values() for e in team}
+    fte_of: dict[uuid.UUID, float] = (
+        {
+            eid: float(fte)
+            for eid, fte in (
+                await db.execute(
+                    select(Engineer.id, Engineer.fte).where(Engineer.id.in_(member_ids))
+                )
+            ).all()
+        }
+        if member_ids
+        else {}
+    )
     rows: list[LiveProjectRow] = []
     meta: dict[str, tuple[Project, Hub, Hub]] = {}
     for p in projects:
@@ -241,6 +259,10 @@ async def load_live_project_rows(
                         predecessor_ids=predecessors.get(s.step_template_id, ()),
                     )
                     for s in steps.get(p.id, [])
+                ),
+                leader_engineer_id=str(p.leader_engineer_id) if p.leader_engineer_id else None,
+                leader_team=tuple(
+                    (str(e), fte_of.get(e, 0.0)) for e in teams.get(p.id, ())
                 ),
             )
         )

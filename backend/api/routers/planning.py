@@ -108,8 +108,8 @@ from services.hub_scope import (
 )
 from services.lab_hold import run_row_lab_weeks
 from services.plan_clock import PlanClock, get_plan_clock
-from services.run_row_leaders import books_engineer_filter, split_weekly
-from services.run_step_effort import weekly_effort_for_rows
+from services.run_row_leaders import books_engineer_filter
+from services.run_step_effort import engineer_effort_for_rows
 
 router = APIRouter(prefix="/planning", tags=["capacity-planning"])
 
@@ -316,7 +316,7 @@ def _project_predicate(
             Project.id.in_(
                 select(ScheduleRunProjectStep.project_id).where(
                     ScheduleRunProjectStep.schedule_run_id == run_id,
-                    # ADR 0074 (R65-8): or a leader of one of its segments.
+                    # ADR 0074 / 0075: or a segment leader / team member.
                     books_engineer_filter(engineer_id),
                 )
             )
@@ -455,6 +455,7 @@ async def resource_load(
                 ScheduleRunProjectStep.end_week,
                 ScheduleRunProjectStep.leader_segments,
                 ScheduleRunProjectStep.id,
+                ScheduleRunProjectStep.leader_team,
             )
             .join(Project, ScheduleRunProjectStep.project_id == Project.id)
             .where(
@@ -469,19 +470,21 @@ async def resource_load(
         if engineers:
             shown = {e.id for e in engineers}
             handover_ids: list[uuid.UUID] = []
-            for step_id, duration, eng_id, _, _hold, _s, _e, segments, row_id in (
+            for step_id, duration, eng_id, _, _hold, _s, _e, segments, row_id, team in (
                 await db.execute(base.where(books_engineer_filter(shown)))
             ).all():
                 if kinds.get(step_id) != WorkflowStepKind.DESIGN:
                     continue
-                if segments:
+                if segments or team:
                     handover_ids.append(row_id)
                 elif eng_id is not None:
                     eng_load[eng_id] += duration
             if handover_ids:
-                # ADR 0074 (R65-8, P65-R01): a handover row's effort per week
-                # follows that week's leader FTE (`weekly_effort_for_rows`,
-                # the Capacity rule); each leader gets their weeks' share.
+                # ADR 0075 (R66-8): a team row's effort is split over its
+                # members by `fte / F` (`1 / k` when fixed); ADR 0074 (R65-8,
+                # P65-R01, old runs): a handover row's effort per week follows
+                # that week's leader FTE. Both are the Capacity rule
+                # (`engineer_effort_for_rows`).
                 handover_rows = (
                     await db.execute(
                         select(ScheduleRunProjectStep).where(
@@ -489,11 +492,11 @@ async def resource_load(
                         )
                     )
                 ).scalars().all()
-                weekly = await weekly_effort_for_rows(db, active_run, handover_rows)
+                split = await engineer_effort_for_rows(db, active_run, handover_rows)
                 for row in handover_rows:
-                    for eid, parts in split_weekly(row, weekly.get(row.id, {}).items()).items():
+                    for eid, weekly in split.get(row.id, {}).items():
                         if eid in shown:
-                            eng_load[eid] += sum(v for _, v in parts)
+                            eng_load[eid] += sum(weekly.values())
         if chambers:
             for step_id, duration, _, ch_id, hold, *_rest in (
                 await db.execute(

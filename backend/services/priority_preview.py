@@ -484,8 +484,8 @@ async def _diff(
             for o in after_output.project_outcomes
             if any(
                 s.assigned_engineer_id == eid
-                # ADR 0074 (R65-8): or a leader of one of its segments.
-                or any(seg[0] == eid for seg in (s.leader_segments or ()))
+                # ADR 0075 (R66-8): or a member of its leader team.
+                or any(m[0] == eid for m in (getattr(s, "leader_team", None) or ()))
                 for s in o.steps
             )
         }

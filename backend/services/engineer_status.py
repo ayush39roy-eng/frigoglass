@@ -32,7 +32,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from fastapi import status as http_status
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,6 +47,7 @@ from models.enums import (
 )
 from models.hub import HubWorkCalendar
 from models.project import Project
+from models.project_leader import ProjectLeader
 from models.schedule import ScheduleRun, ScheduleRunProjectStep
 from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate
 from scheduling import InactivePeriod
@@ -73,8 +74,8 @@ from services.engineer_supply import (
 from services.hub_scope import is_hub_in_scope
 from services.plan_clock import PlanClock
 from services.priority_applicability import effective_priority
-from services.run_row_leaders import books_engineer_filter, row_engineer_spans, split_weekly
-from services.run_step_effort import effort_from, weekly_effort_for_rows
+from services.run_row_leaders import books_engineer_filter, row_engineer_spans
+from services.run_step_effort import effort_from, engineer_effort_for_rows
 
 #: A project the engineer leads in one of these statuses is not "open": it
 #: keeps its (inactive) leader as history (ADR 0053 §3).
@@ -187,11 +188,18 @@ async def lock_engineers(
 
 
 def open_projects_stmt(engineer_id: uuid.UUID) -> Any:
+    """The open projects this engineer is the **only** leader of (the
+    deactivation popup's rows). ADR 0075 R66-10: a project with a leader
+    team (2+ rows) is handled automatically on deactivation (the engineer
+    is removed from the team; the next member becomes main leader), so it
+    is not listed."""
+
     return (
         select(Project)
         .where(
             Project.leader_engineer_id == engineer_id,
             Project.status.not_in(list(CLOSED_STATUSES)),
+            ~exists().where(ProjectLeader.project_id == Project.id),
         )
         .order_by(Project.id)
     )
@@ -404,7 +412,7 @@ async def _remaining_design_load(
             await db.execute(
                 select(ScheduleRunProjectStep).where(
                     ScheduleRunProjectStep.schedule_run_id == run.id,
-                    # ADR 0074 (R65-8): or a leader of one of its segments.
+                    # ADR 0074 / 0075: or a segment leader / team member.
                     books_engineer_filter(list(engineer_ids)),
                     ScheduleRunProjectStep.skipped.is_(False),
                 )
@@ -414,24 +422,20 @@ async def _remaining_design_load(
         .all()
         if kinds.get(r.step_template_id) == WorkflowStepKind.DESIGN
     ]
-    effort = await weekly_effort_for_rows(db, run, rows)
+    # R66-8 (team rows: each member's share) / R65-8 (old handover rows:
+    # each week's leader) / a single row: all its assignee's.
+    effort = await engineer_effort_for_rows(db, run, rows)
     wanted = set(engineer_ids)
     for r in rows:
-        row_effort = effort.get(r.id, {})
-        if not r.leader_segments:
-            assert r.assigned_engineer_id is not None
-            out[r.assigned_engineer_id] += effort_from(row_effort, current_week + 1)
-            continue
-        # R65-8: each week's effort to that week's leader.
-        for eid, parts in split_weekly(r, row_effort.items()).items():
+        for eid, weekly in effort.get(r.id, {}).items():
             if eid in wanted:
-                out[eid] += effort_from(dict(parts), current_week + 1)
+                out[eid] += effort_from(weekly, current_week + 1)
     return out
 
 
 async def active_run_books_after(db: AsyncSession, engineer_id: uuid.UUID, week: int) -> bool:
     """R38-5 (b): the active run has a design row of this engineer that ends
-    after `week`."""
+    after `week` (R66-10: a team row of this engineer counts too)."""
 
     run: ScheduleRun | None = await get_active_run(db)
     if run is None:
@@ -442,7 +446,8 @@ async def active_run_books_after(db: AsyncSession, engineer_id: uuid.UUID, week:
             await db.execute(
                 select(ScheduleRunProjectStep).where(
                     ScheduleRunProjectStep.schedule_run_id == run.id,
-                    # ADR 0074 (R65-8): as assignee or segment leader.
+                    # ADR 0074 / 0075: as assignee, segment leader or team
+                    # member.
                     books_engineer_filter(engineer_id),
                     ScheduleRunProjectStep.skipped.is_(False),
                     ScheduleRunProjectStep.end_week > week,

@@ -364,8 +364,8 @@ GANTT_STEP_ROW_FIELDS = {
     "lab_hold_weeks", "plan_lab_hold_weeks", "room_start_week", "room_end_week",
     # P63 (ADR 0072, docs/API_CONTRACT_P63.md): passed steps.
     "passed",
-    # P65 (ADR 0074 R65-8): the leader per span segment.
-    "leader_segments", "no_leader",
+    # P65 (ADR 0074 R65-9): `no_leader`; P66 (ADR 0075 R66-8): the team.
+    "leader_team", "no_leader",
 }
 
 

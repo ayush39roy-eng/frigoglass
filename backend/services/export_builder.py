@@ -78,7 +78,6 @@ from services.priority_applicability import (
     PRIORITY_NOT_APPLICABLE_LABEL,
     PriorityFilterValue,
 )
-from services.week_labels import week_label
 from services.xlsx_writer import (
     FORMULA_TRIGGERS,
     OUTCOME_STYLES,
@@ -216,6 +215,14 @@ def rows_from_models(
         return [h for h in model_cls.model_fields if h not in _EXPORT_NESTED_FIELDS], []
     fields = [h for h in type(models_list[0]).model_fields if h not in _EXPORT_NESTED_FIELDS]
     rows = [m.model_dump(mode="json", exclude=set(_EXPORT_NESTED_FIELDS)) for m in models_list]
+    # P66 (ADR 0075): the leader team as one text cell, "Name, Name", in
+    # team order (ADR 0028: leader names are exported).
+    for row in rows:
+        team = row.get("leaders")
+        if isinstance(team, list):
+            row["leaders"] = ", ".join(
+                str(m.get("name") or "") for m in team if isinstance(m, dict)
+            )
     # P19-T03: a nested model field (e.g. `capacity_weeks: {year, remaining}`)
     # becomes one scalar column per key, `capacity_weeks_year` /
     # `capacity_weeks_remaining`, so a spreadsheet cell never holds a dict.
@@ -865,9 +872,9 @@ async def build_gantt_sheets(
         "actual_start_week",
         "actual_end_week",
         "assigned_engineer_name",
-        # P65 (ADR 0074 R65-8): the leader per span segment when the row
-        # crosses a handover (blank otherwise).
-        "leader_segments",
+        # P66 (ADR 0075 R66-8): the leader team booked on a design row, main
+        # leader first (blank for a single leader).
+        "leader_team",
         "assigned_chamber_code",
         "eng_conflict",
         "chamber_overlap",
@@ -921,7 +928,7 @@ async def build_gantt_sheets(
                     "actual_start_week": step.actual_start_week,
                     "actual_end_week": step.actual_end_week,
                     "assigned_engineer_name": step.assigned_engineer_name,
-                    "leader_segments": _leader_segments_text(step.leader_segments),
+                    "leader_team": _leader_team_text(step.leader_team),
                     "assigned_chamber_code": step.assigned_chamber_code,
                     "eng_conflict": step.eng_conflict,
                     "chamber_overlap": step.chamber_overlap,
@@ -986,7 +993,7 @@ async def build_gantt_sheets(
         labels={
             "lab_hold_weeks": "Room weeks",
             "step_status": "Step status",
-            "leader_segments": "Leaders by week",
+            "leader_team": "Leaders",
         },
         charts={GANTT_SHEET: chart},
         summaries={SUMMARY_SHEET: summary},
@@ -994,14 +1001,13 @@ async def build_gantt_sheets(
     )
 
 
-def _leader_segments_text(segments: Sequence[Any] | None) -> str | None:
-    """P65 (R65-8): `Name (week label – week label); …`, or None."""
+def _leader_team_text(team: Sequence[Any] | None) -> str | None:
+    """P66 (R66-8): `Name (main), Name, …`, or None for a single leader."""
 
-    if not segments:
+    if not team:
         return None
-    return "; ".join(
-        f"{seg.engineer_name} ({week_label(seg.from_week)} – {week_label(seg.to_week)})"
-        for seg in segments
+    return ", ".join(
+        f"{m.name} (main)" if i == 0 else m.name for i, m in enumerate(team)
     )
 
 

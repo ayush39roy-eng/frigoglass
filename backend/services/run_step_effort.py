@@ -45,6 +45,7 @@ from models.project import Project
 from models.schedule import ScheduleRun, ScheduleRunProjectStep
 from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate
 from scheduling.workflow import derive_remaining
+from services.run_row_leaders import split_weekly
 
 _TAIL_STATUSES = frozenset({WorkflowStepStatus.IN_PROGRESS, WorkflowStepStatus.BLOCKED})
 
@@ -175,9 +176,41 @@ async def weekly_effort_for_rows(
     Skipped rows get an empty map. Each map sums to the row's
     `duration_weeks`."""
 
+    return (await _weekly_effort(db, run, rows))[0]
+
+
+async def engineer_effort_for_rows(
+    db: AsyncSession, run: ScheduleRun, rows: Sequence[ScheduleRunProjectStep]
+) -> dict[uuid.UUID, dict[uuid.UUID, dict[int, float]]]:
+    """`{row.id: {engineer_id: {week: effort}}}`: each row's weekly effort
+    (`weekly_effort_for_rows`) split over the engineers it books
+    (`services.run_row_leaders.split_weekly`). ADR 0075 R66-8: a team row
+    gives each member `fte(m) / F` of every week, or `1 / k` on a frozen,
+    Done or pinned row, so each member's total is `d × share` and the row
+    still sums to `d`. A handover row (ADR 0074, old runs) gives each week
+    to that week's leader; a single row to its assignee."""
+
+    weekly, fixed = await _weekly_effort(db, run, rows)
+    return {
+        r.id: {
+            eid: dict(parts)
+            for eid, parts in split_weekly(
+                r, weekly.get(r.id, {}).items(), fixed=r.id in fixed
+            ).items()
+        }
+        for r in rows
+    }
+
+
+async def _weekly_effort(
+    db: AsyncSession, run: ScheduleRun, rows: Sequence[ScheduleRunProjectStep]
+) -> tuple[dict[uuid.UUID, dict[int, float]], set[uuid.UUID]]:
+    """`weekly_effort_for_rows` plus the ids of the fixed rows (frozen
+    project, pinned, or live Done: R66-8's `d / k` rows)."""
+
     live_rows = [r for r in rows if not r.skipped and r.duration_weeks > 0]
     if not live_rows:
-        return {r.id: {} for r in rows}
+        return {r.id: {} for r in rows}, set()
 
     project_ids = {r.project_id for r in live_rows}
     progress: dict[tuple[uuid.UUID, str], _Progress] = {}
@@ -229,14 +262,23 @@ async def weekly_effort_for_rows(
     tail_ids = {r.id for r in tail_rows}
 
     out: dict[uuid.UUID, dict[int, float]] = {}
+    fixed: set[uuid.UUID] = set()
     for r in rows:
         if r.skipped or r.duration_weeks <= 0:
             out[r.id] = {}
             continue
-        # P65-R01 (R65-8 as amended): a handover row of a non-frozen project,
-        # not pinned and not Done, books each week at that week's leader
-        # FTE. Frozen, Done and pinned rows keep the even spread (I10).
         live = progress.get((r.project_id, r.step_template_id))
+        if (
+            r.project_id in frozen
+            or r.pinned
+            or (live is not None and live.status == WorkflowStepStatus.DONE)
+        ):
+            fixed.add(r.id)
+        # P65-R01 (R65-8 as amended, runs stored before p75a): a handover row
+        # of a non-frozen project, not pinned and not Done, books each week at
+        # that week's leader FTE. Frozen, Done and pinned rows keep the even
+        # spread (I10). A team row (ADR 0075) has no segments: the row's own
+        # spread below, split per member by `split_weekly`.
         fte_weeks = (
             segment_fte_by_week(getattr(r, "leader_segments", None))
             if r.project_id not in frozen
@@ -270,7 +312,7 @@ async def weekly_effort_for_rows(
             tail_start_week=tail_start,
             remaining_weeks=remaining,
         )
-    return out
+    return out, fixed
 
 
 def _tail_by_fte(
@@ -301,6 +343,7 @@ def effort_from(weekly: Mapping[int, float], first_week: int) -> float:
 
 __all__ = [
     "effort_from",
+    "engineer_effort_for_rows",
     "spread_effort",
     "step_predecessors_for_run",
     "weekly_effort_for_rows",
