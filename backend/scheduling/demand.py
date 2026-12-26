@@ -73,6 +73,7 @@ from scheduling.effort_split import (
 from scheduling.invariants import InvariantViolation
 from scheduling.leaders import member_effort_shares
 from scheduling.passed import PassedStepRow, passed_step_ids
+from scheduling.project_steps import project_step_ids
 from scheduling.types import (
     LAB_CONSUMPTION_PER_PROJECT_WEEK,
     PROGRESS_STATUSES,
@@ -647,8 +648,12 @@ def check_i33_step_exclusion(
         if pin is None:
             continue
         rows = [r for r in pin.step_timing if r.step_id == s.step_id]
+        # ADR 0078 (I74(c)): a project-only step is never read from the
+        # lead-time table; its excluded length must be its own lead_weeks = 0.
         table_weeks = (
-            None if pin.category is None else table.get((pin.workflow_id, pin.category, s.step_id))
+            None
+            if pin.category is None or s.step_id in project_step_ids(pin)
+            else table.get((pin.workflow_id, pin.category, s.step_id))
         )
         leads = sorted(r.lead_weeks for r in rows if r.lead_weeks is not None)
         if leads:

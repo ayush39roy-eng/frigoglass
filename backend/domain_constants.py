@@ -100,8 +100,9 @@ STEP_ID_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SEEDED_STEP_LETTERS: Final[str] = STEP_ID_LETTERS[:STEPS_PER_WORKFLOW]
 #: A workflow has 14..26 steps; `sequence_order` is 1..26 (R64-2).
 MAX_STEPS_PER_WORKFLOW: Final[int] = len(STEP_ID_LETTERS)
-#: Every step-id pattern (R64-2: `[A-Z]`).
-STEP_ID_PATTERN: Final[str] = r"^(PDD|OEM)-[A-Z]$"
+#: Every step-id pattern (R64-2: `[A-Z]`; ADR 0078 R69-2 as ruled: a
+#: project-only step `PS-<n>`).
+STEP_ID_PATTERN: Final[str] = r"^((PDD|OEM)-[A-Z]|PS-[1-9][0-9]{0,6})$"
 
 
 def step_letter_of(step_id: str) -> str | None:
@@ -113,12 +114,34 @@ def step_letter_of(step_id: str) -> str | None:
     return letter
 
 
+def is_project_step_id(step_id: str) -> bool:
+    """ADR 0078 (R69-2 as ruled): a project-only step id, `PS-<n>` (n >= 1, no
+    leading zero, at most 7 digits). Same rule as
+    `scheduling.project_steps.is_project_step_id`."""
+
+    head, sep, digits = step_id.partition("-")
+    return (
+        head == "PS"
+        and bool(sep)
+        and 1 <= len(digits) <= 7
+        and digits.isascii()
+        and digits.isdigit()
+        and digits[0] != "0"
+    )
+
+
 def is_added_step_id(step_id: str) -> bool:
     """ADR 0073: a step a Super Admin added (letter O–Z). It is outside the
     R2 effort split (R64-6 / R64-8): its split weight is 0 and immutable, so
     a typed effort figure never zeroes or resizes it; its length is the
-    project's own copy (`plan_weeks`)."""
+    project's own copy (`plan_weeks`).
 
+    ADR 0078 (R69-2 / R69-5 as ruled, F10): a project-only step (`PS-<n>`) is
+    outside the effort split too, so this is True for it; every caller that
+    keeps added steps out of the split keeps PS steps out as well."""
+
+    if is_project_step_id(step_id):
+        return True
     letter = step_letter_of(step_id)
     return letter is not None and letter not in SEEDED_STEP_LETTERS
 

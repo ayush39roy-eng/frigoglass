@@ -92,6 +92,7 @@ from services.hub_scope import hub_scope_filter, is_hub_in_scope
 from services.plan_clock import PlanClock, get_plan_clock
 from services.priority_move import decide_auto_recalc_batch, dispatch_auto_recalc_batch
 from services.project_leaders import drop_member, team_projects_stmt
+from services.project_step_helpers import drop_engineer_helpers, helper_projects_stmt
 from services.rate_limit import TokenBucketLimiter
 
 router = APIRouter(prefix="/engineers", tags=["capacity-planning", "engineers"])
@@ -591,6 +592,23 @@ async def deactivate_engineer(
     if projects_out_of_scope(current_user, team_projects):
         await db.rollback()
         raise _out_of_scope_projects()
+    # ADR 0077 (R68-11): the open projects where this engineer is a step
+    # helper, `FOR UPDATE` in id order after the team projects; removed from
+    # each helper list below, silently.
+    helper_projects: list[Project] = list(
+        (
+            await db.execute(
+                helper_projects_stmt(engineer.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if projects_out_of_scope(current_user, helper_projects):
+        await db.rollback()
+        raise _out_of_scope_projects()
 
     fresh_ids = [p.id for p in projects]
     token = led_projects_token(fresh_ids)
@@ -718,6 +736,13 @@ async def deactivate_engineer(
             db, project, engineer.id, actor_user_id=current_user.user_id, clock=clock
         )
         if dropped.schedulable:
+            schedulable_changed.append(project)
+    # ADR 0077 (R68-11): out of every open project's helper list; one
+    # `project.update` audit row each (`cause = "engineer_deactivated"`).
+    for project in helper_projects:
+        if await drop_engineer_helpers(
+            db, project, engineer.id, actor_user_id=current_user.user_id
+        ) and all(p.id != project.id for p in schedulable_changed):
             schedulable_changed.append(project)
 
     engineer_after = engineer_audit_state(engineer)

@@ -91,7 +91,7 @@ from api.query_params import (
     StatusListQuery,
     TypeListQuery,
 )
-from api.routers.projects import project_read_for
+from api.routers.projects import project_read_for, with_multi_resource
 from core.principal import Principal
 from core.rbac import Action, Surface
 from models.audit import AuditLogEntry
@@ -154,6 +154,7 @@ from services.project_filters import (
     search_predicate,
 )
 from services.project_leaders import served_leader_team, served_leaders
+from services.project_step_helpers import served_step_helpers
 from services.rate_limit import TokenBucketLimiter
 from services.run_row_leaders import books_engineer_filter
 from services.schedule_readiness import served_outcome_label
@@ -707,6 +708,10 @@ async def get_gantt(
                         step.leader_team, step.leader_segments, engineer_names
                     ),
                     no_leader=bool(step.no_leader),
+                    # ADR 0078 / 0077: the project-only flag and the row's
+                    # booked helpers (the Gantt tooltip).
+                    is_project_step=dc.is_project_step_id(step.step_template_id),
+                    helpers=served_step_helpers(step.helpers, engineer_names),
                 )
             )
         if include_unplaced:
@@ -760,6 +765,7 @@ async def get_gantt(
                         **pin,
                         leader_team=None,
                         no_leader=False,
+                        is_project_step=dc.is_project_step_id(live.step_template_id),
                     )
                 )
             step_rows.sort(key=lambda r: r.sequence_order)
@@ -798,6 +804,7 @@ async def get_gantt(
                 leader_engineer_id=project.leader_engineer_id,
                 # P66 (ADR 0075): `Project.leaders`, loaded with the row.
                 leaders=served_leaders(project),
+                multi_resource=bool(outcome.multi_resource) if outcome else False,
                 design_weeks=design_weeks,
                 lab_weeks=lab_weeks,
                 total_weeks=total_weeks,
@@ -965,7 +972,9 @@ async def toggle_freeze(
     await db.commit()
     await db.refresh(project)
     # P47-R01 (M-2): financial fields only for Project Registration READ.
-    return project_read_for(project, current_user, await band_sizes(db))
+    return await with_multi_resource(
+        db, project_read_for(project, current_user, await band_sizes(db)), project
+    )
 
 
 @router.put(

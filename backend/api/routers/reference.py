@@ -72,9 +72,9 @@ async def list_workflow_step_templates(
     """
 
     result = await db.execute(
-        select(WorkflowStepTemplate).order_by(
-            WorkflowStepTemplate.workflow_id, WorkflowStepTemplate.sequence_order
-        )
+        select(WorkflowStepTemplate)
+        .where(WorkflowStepTemplate.project_id.is_(None))
+        .order_by(WorkflowStepTemplate.workflow_id, WorkflowStepTemplate.sequence_order)
     )
     return list(result.scalars().all())
 

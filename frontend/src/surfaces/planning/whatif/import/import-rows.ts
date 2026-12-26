@@ -1,3 +1,4 @@
+import { isProjectStepId } from '@/lib/project-steps';
 import { getCategoryCatalog, type CategoryCatalog } from '@/lib/category-catalog';
 import type { ProjectCategory } from '@/types/enums';
 
@@ -52,6 +53,9 @@ export function stepsOfWorkflow(meta: readonly ImportStepMeta[], wf: ImportWorkf
 export function remapStepId(stepId: string, wf: ImportWorkflow): string;
 export function remapStepId(stepId: string, wf: ImportWorkflow, known: ReadonlySet<string>): string | null;
 export function remapStepId(stepId: string, wf: ImportWorkflow, known?: ReadonlySet<string>): string | null {
+  // P69 (ADR 0078): a project-only step (`PS-<n>`) belongs to its project, not
+  // to a workflow: it is never remapped (the plan import ignores it, R69-10).
+  if (isProjectStepId(stepId)) return known && known.size > 0 && !known.has(stepId) ? null : stepId;
   const letter = stepId.split('-').at(-1) ?? stepId;
   const id = `${wf}-${letter}`;
   return known && known.size > 0 && !known.has(id) ? null : id;

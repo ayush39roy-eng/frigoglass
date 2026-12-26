@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { GripVertical, Hourglass, Loader2 } from 'lucide-react';
 import { GlobalRankMarker } from '@/components/shared/global-rank-marker';
 import { HubRankFlag } from '@/components/shared/hub-rank-flag';
-import { hubRankScope, rankTooltip } from '@/lib/hub-rank';
+import { hubRankScope, isFirstInHub, rankFactsOf, rankTooltip } from '@/lib/hub-rank';
 import { BoardHubFilterContext } from '../lib/board-hub-filter';
 
 import { HealthChip, ProjectedFinishChip } from '@/components/shared/project-outcome-chips';
@@ -11,6 +11,7 @@ import { servedNonCountingOutcome } from '@/components/shared/schedule-outcome-m
 import { PriorityMoveControl } from '@/components/shared/priority-move/priority-move-control';
 import { TrackingStatusChip } from '@/components/shared/tracking-status-chip';
 import { VipBadge } from '@/components/shared/vip-badge';
+import { MultiResourceBadge } from '@/components/shared/multi-resource-badge';
 import { Badge } from '@/components/ui/badge';
 import { CategoryTag } from '@/components/ui/category-tag';
 import { calculatedBandText } from '@/components/shared/suggested-band-chip';
@@ -69,11 +70,12 @@ export const BoardCard = React.memo(function BoardCard({
   onRankTo,
 }: BoardCardProps): React.JSX.Element {
   const { card, servedPriority, pending } = item;
-  // P60 (ADR 0068): the served hub rank is the rank shown and edited; the global
-  // band_rank is on hover (and "G16") only without a hub filter.
+  // P60 (ADR 0068) + P67 (ADR 0076): the served continuous hub number is the rank
+  // shown and edited; the overall number is on hover (and the globe marker) only
+  // without a hub filter.
   const hubFiltered = React.useContext(BoardHubFilterContext);
-  const rank = card.hub_rank ?? null;
-  const facts = { priority: servedPriority, hub: card.hub, hub_rank: card.hub_rank, hub_band_size: card.hub_band_size, band_rank: card.band_rank };
+  const rank = card.hub_overall_rank ?? null;
+  const facts = rankFactsOf(card, servedPriority, card.hub);
   const scope = hubRankScope(card.hub, servedPriority);
   const tooltip = rankTooltip(facts, hubFiltered);
   const rankControls = rankable && rank !== null && onRankTo !== undefined;
@@ -147,7 +149,7 @@ export const BoardCard = React.memo(function BoardCard({
         ) : rank !== null && !pending ? (
           <BandRankChip rank={rank} band={servedPriority} scope={scope} tooltip={tooltip} className="mt-0.5" />
         ) : null}
-        {rank !== null && !pending ? <GlobalRankMarker bandRank={card.band_rank} hidden={hubFiltered} className="mt-1.5" /> : null}
+        {rank !== null && !pending ? <GlobalRankMarker rank={card.overall_rank} hidden={hubFiltered} className="mt-1.5" /> : null}
         <h3 className="min-w-0 flex-1 text-xs font-semibold leading-snug text-text">
           <Link
             to={`/projects/${card.project_id}`}
@@ -160,6 +162,7 @@ export const BoardCard = React.memo(function BoardCard({
         {card.frozen ? <FrozenBadge /> : null}
         {card.queued ? <QueuedBadge /> : null}
         {card.is_vip ? <VipBadge /> : null}
+        {card.multi_resource === true ? <MultiResourceBadge countsTowardYear={card.counts_toward_year} /> : null}
       </div>
 
       <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-2xs text-text-muted">
@@ -207,6 +210,7 @@ export const BoardCard = React.memo(function BoardCard({
               rank={rank}
               inert={rankInert || pending}
               knownLast={knownLast}
+              knownFirst={isFirstInHub(card)}
               onMove={rankTo}
               scope={scope}
             />

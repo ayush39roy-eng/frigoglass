@@ -5,6 +5,7 @@ import { ArrowLeft, Pencil, RefreshCw } from 'lucide-react';
 import { ProvisionalLeaderBadge } from '@/components/shared/capacity-roster-markers';
 import { extraLeadersText, leaderTeamText } from '@/lib/leader-team';
 import { NoLeaderLabel } from '@/components/shared/no-leader-label';
+import { MultiResourceBadge } from '@/components/shared/multi-resource-badge';
 import { PriorityMoveControl } from '@/components/shared/priority-move/priority-move-control';
 import { BandOutcomeChip } from '@/components/shared/project-outcome-chips';
 import { nonCountingOutcome } from '@/components/shared/schedule-outcome-meta';
@@ -67,6 +68,10 @@ export function WorkspaceHeader({
                 projectedEndWeek={data.schedule.projected_end_week}
                 className="text-xs font-semibold"
               />
+            ) : null}
+            {/* P68 (ADR 0077, R68-8): served; scheduled first, like a VIP. */}
+            {p.multi_resource === true ? (
+              <MultiResourceBadge className="text-xs" countsTowardYear={data.schedule.counts_toward_year} />
             ) : null}
             {data.schedule.schedule_stale ? (
               <Badge

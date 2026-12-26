@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
 
+import domain_constants as dc
 from scheduling.whatif import (
     MAX_ADDED_CHAMBERS_TOTAL,
     MAX_ADDED_DESIGNERS_TOTAL,
@@ -55,7 +56,7 @@ BookingStatusLiteral = Literal["available", "near_full", "full"]
 #: Per-list size limits: a scenario is a handful of lines, never a bulk import.
 _MAX_LINES = 30
 #: ADR 0073 (R64-2): every step-id pattern accepts `[A-Z]` (O–Z are added steps).
-_StageId = Annotated[str, Field(pattern=r"^(PDD|OEM)-[A-Z]$")]
+_StageId = Annotated[str, Field(pattern=dc.STEP_ID_PATTERN)]
 _Id = Annotated[str, Field(min_length=1, max_length=64)]
 _Weeks = Annotated[float, Field(ge=0, le=52, allow_inf_nan=False)]
 

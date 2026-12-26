@@ -125,7 +125,8 @@ function CardSlot({
   const rank = {
     rankable: props.canRankCard?.(item) ?? false,
     rankInert: props.rankInert ?? false,
-    // P60 (ADR 0068): the rank shown is the hub rank, so ↓ stops at the hub's last (served size).
+    // P60 (ADR 0068) / P67 (ADR 0076): the rank shown is the continuous hub number,
+    // so ↓ stops at the hub's last (served `hub_overall_rank_last`).
     knownLast: isLastInHub(item.card) || (props.lastInBandIds?.has(item.card.project_id) ?? false),
     onRankTo: props.onRankTo,
   };

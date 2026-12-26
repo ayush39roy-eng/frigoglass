@@ -32,6 +32,19 @@ from schemas.edit_conflict import EditBase
 from schemas.project_leaders import LeaderRef
 
 
+class GanttStepHelper(BaseModel):
+    """One booked helper on a design run row (ADR 0077). P67-69-R01
+    (security L-1, GDPR data minimisation, OQ #8): the helper's `fte` and
+    effort share are not served here; the Gantt reads only the name and
+    the booked weeks. Per-engineer load stays on the Capacity reads."""
+
+    engineer_id: uuid.UUID
+    #: ADR 0028: names are served to every reader of the project.
+    name: str
+    from_week: int
+    weeks_booked: int
+
+
 class GanttStepRow(BaseModel):
     """P9 (docs/API_CONTRACT_P9.md §5): `kind` is the kind recorded on the
     active run's `workflow_snapshot` (`design`/`lab`/`elapsed`). `skipped`
@@ -171,6 +184,15 @@ class GanttStepRow(BaseModel):
     #: no leader covered; that week booked nobody. False on unplaced rows and
     #: on runs before p74a; new runs set it only when the engine flags it.
     no_leader: bool
+    #: P69 (ADR 0078): a project-only step (`PS-<n>`) of this project.
+    is_project_step: bool = False
+    #: P68 (ADR 0077 R68-9 as ruled): the helpers the run booked on this
+    #: design row, in helper order: each one's weeks
+    #: (`from_week .. from_week + weeks_booked - 1`) and its share of the
+    #: row's effort. null when none (and on unplaced rows). Engineer-level
+    #: load of THIS project's row only (OQ #8): the rows are hub-scoped like
+    #: the project.
+    helpers: list[GanttStepHelper] | None = None
 
 
 class GanttProjectRow(BaseModel):
@@ -220,6 +242,9 @@ class GanttProjectRow(BaseModel):
     #: P66 (ADR 0075 R66-1): the leader team, ordered, main leader first;
     #: `[]` = no leader.
     leaders: list[LeaderRef]
+    #: P68 (ADR 0077 R68-8 as ruled): the project schedules first
+    #: ("Multi-resource"), from the active run's outcome (no outcome: false).
+    multi_resource: bool = False
     #: Σ of the active run's booked effective durations (`user override ??
     #: effort ?? lead time`, ADR 0019 / ADR 0041 R4) over the project's
     #: non-skipped steps of that kind —

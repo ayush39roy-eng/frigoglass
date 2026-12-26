@@ -48739,3 +48739,1063 @@ Scope: commits da43173 + dcc5f6d on f4fb47d (ADR 0075, R66-1…R66-11, I71).
 - **Status:** P66 gate = qa PASS (after R01), workflow-auditor PASS, security-auditor PASS. Combined result: PASS.
 - **Not done:** category filtering of the leader pickers. It needs a server-side eligible-engineers filter; logged as P66-F01.
 - **Carried forward:** the security L-1 / QA note (kept members are not re-checked on a hub or category change) and CP-SAT OQ #10.
+
+## 2026-12-18 — P67/P68/P69-T01 (orchestrator): continuous rank, step helpers, project-only steps
+
+- **Owner request (2026-12-18):** (1) rank numbers continuous across bands (P1 last 32 → P2 first 33); (2) extra engineers on a particular step for N weeks or days, and a project with several resources schedules first; (3) add a step to one project, besides the workflow-wide add step.
+- **Owner answers (same day, all the recommended options):** both global and hub rank continuous, typing stays inside the band; helper speeds the step, design steps only, step waits for the helper, days = days/5 week; multi-resource joins the VIP group in key 2; project-only steps by Admin + SA, editable and removable.
+- **Docs:** ADR 0076 / 0077 / 0078; DOMAIN_RULES "Continuous rank" R67-1…R67-7 + I72, "Step helpers and multi-resource priority" R68-1…R68-12 + I73, "Project-only steps" R69-1…R69-10 + I74; OQ #129–#131; plan P67, P68, P69.
+- **Standing notes:** P67 is display/typing only (no migration, no schedule change). P68's key-2 change moves hosted plans for existing leader teams on the next recalc (OQ #130.3: tell the owner before deploy). All migrations in P68/P69 must be additive (never-overwrite-hosted-data rule).
+
+## [2026-12-18] P68-T02 (workflow-auditor): ruling on ADR 0077 / 0078
+
+**Verdict:**
+- **ADR 0077: ACCEPT WITH CHANGES.** The changes are to R68-1, R68-2, R68-4…R68-11, I71, I21, I73, "Scheduling order" key 2 (and how I30 / I37a / R42-9 read it), and the CP-SAT objective.
+- **ADR 0078: ACCEPT WITH CHANGES.** The changes are to R69-2, R69-3 and R69-5…R69-10, I74, R64-4 and "Precedence".
+- The owner's five answers are kept as fixed.
+- P68-T03 and P69-T02 may start once the orchestrator folds the replacement text below into DOMAIN_RULES.
+- This is a ruling only: no code was written and no test was run.
+
+**Basis.** I re-derived the rules from DOMAIN_RULES ("Scheduling order", "Booking rules", R63, R64, R66) and checked them against the engine and its readers:
+- engine: `scheduling/greedy.py`, `leaders.py`, `workflow.py`, `passed.py`, `invariants.py`, `cp_sat.py`, `monte_carlo.py`, `whatif.py`, `plan_import.py`, `demand.py`, `delivery.py`;
+- shared constants: `backend/domain_constants.py`;
+- readers that parse step ids: `services/xlsx_writer.py`, `services/expected_status.py`, `api/routers/chambers.py`, `schemas/whatif*.py`, `frontend/src/surfaces/gantt/hooks/use-gantt-url-filters.ts`.
+
+### Findings (defects in the rules as written)
+
+- **F1 (R68-9): the leader share can go negative.** Take d = 1, F = 1 and two helpers with h = 1, n = 10. R68-5 gives D = 1. Each helper's effort is h × min(D, n/5) = 1. The leader share is then d − Σ = −1, and the row's load no longer reconciles (I6 / I9).
+- **F2 (R68-7): a tail's help never runs out.** An In Progress tail re-applies the full `n` help days on every recalculation, so a helper given 2 weeks helps for as long as the step runs. There is no record of when the help started.
+- **F3 (R68-7): "if a helper is busy" is undefined.** The rule does not say which weeks count or in what order helpers are dropped. Dropping one helper raises D, which can lengthen the other helpers' B_i.
+- **F4 (I73): the helper weeks are measured from the wrong week on a tail.** I73 says "the first `weeks_booked` weeks of the span". On a tail, the row's `start_week` is `actual_start_week` (greedy `reported_start`), not the tail start, so the check is wrong there. The row also has no field from which a reader can find the tail start.
+- **F5 (R68-10): stripping helpers in the What-if reorders the whole portfolio.** Once helpers and teams are stripped, `multi_resource` is always false in the What-if, so key 2 differs from the live run for every team project. That moves every project behind them, not only the team projects (P66 stripping changed only their spans). The analytic "before" figures read the active run (R12), so a no-op scenario would not reconcile with the Dashboard (I9).
+- **F6 (key 2): the order checks and the CP-SAT objective read `is_vip` directly.**
+  - `cp_sat.objective_weights` (cp_sat.py:197-198), and the I30 / I37a heads (invariants.py:2602, :2704).
+  - Changing `_sort_key` alone would make I30 / I37a report false violations, and CP-SAT's objective would disagree with the sort order.
+- **F7 (I71 / I21): the span clauses contradict R68-5.** I71 "span = ceil(d / ΣF) for non-fixed rows" and I21's span clause are false for a row that has helpers.
+- **F8 (R68-2): a helper can become a leader.** No rule covers a team edit (R66-3) that makes an existing helper a leader member. The engine would then book the same engineer twice on the same step.
+- **F9 (R69-4 / R69-7): a project-only lab step can never get a chamber.**
+  - Workflow Settings and the chamber editor list global steps only, so no one can tick a chamber for a `PS-n` lab step.
+  - Such a step with weeks > 0 and room ≠ 0 is LEFT_OUT `no_chamber` forever.
+  - A `no_chamber` exit ends the walk (greedy.py:1340-1343), so the whole project is LEFT_OUT.
+- **F10 (R69-5): the effort split would resize project-only steps.**
+  - `domain_constants.is_added_step_id` (:116) parses the letter with `step_letter_of`. For `PS-12` that gives None, so it returns **False** and the step reads as a seeded, weighted step.
+  - Every service that keeps added steps out of the split would resize or zero a PS step: `effort_weight_sync`, `project_effort`, `template_apply`, `workflow_durations`, `demand_load` and `whatif_import_register`.
+- **F11: exports and the Gantt mislabel or drop `PS-n` ids.**
+  - `xlsx_writer.step_slot` / `step_letter` (:432-466) give a `PS-n` id a **seeded** letter and colour taken from its `sequence_order`, so exports are mislabelled.
+  - The Gantt URL filter `STEP_CODE` (`use-gantt-url-filters.ts:57`) drops PS ids.
+  - `expected_status` reads the letter "12" and finds no expectation. That is harmless; leave it.
+- **F12: the engine and checks read the lead-time table for every step id.**
+  - `analyse_project` indexes `lead_time_table[(wf, cat, step)]` eagerly (workflow.py:1438, :1576), which raises KeyError for a PS id.
+  - `invariants._input_lead` returns None, so I29 is silently skipped for PS steps.
+  - `demand.check_i33` (:625) has the same table lookup.
+- **F13: there is no per-project step order.**
+  - PS steps shift the project's rows but not the template rows. The engine takes `sequence_order` (walk order, R63-1 `sequence_order(S) > sequence_order(X)`) from the templates.
+  - R64-4 does not say where a workflow-wide add goes in a project that already has a PS step after the same "after" step.
+- **F14 (R69-9): removing a PS step can fail the whole run.** If `PS-1` is the only predecessor of `PS-2`, removing `PS-1` leaves `PS-2` with no predecessors. `build_workflows` then raises (workflow.py:433), and the whole run fails, not just that project.
+- **F15 (R69-6): a global edit can create a cycle inside one project.** Global DAG: B→C and B→D→E. Project P has `PS-1` with predecessors [C] and successors [E]. A Super Admin then sets C's predecessors to [B, E]. That is valid globally, but in P it gives C→PS-1→E→C. The run raises a ValueError for every project.
+- **F16: a hub change can leave dangling step ids.** Changing a project's hub from PDD to OEM (or back) changes its workflow, and its PS steps' predecessor ids then point at steps that no longer exist.
+- **F17 (R63 / R64-10): a new step can be passed straight away.** A PS step with weeks > 0, inserted behind a step that has already started later in the order, is passed at once and books nothing. That is consistent with R63 and R64-10, but the user can't see it.
+- **F18 (R62-2): certification off skips a full-room PS lab step.** A PS lab step with full room (`lab_hold_weeks` NULL) is skipped when certification testing is off. This is consistent; the dialog should say so.
+
+**Answers to the five questions in the brief.**
+- **(1) Span and booking.** Well-defined, deterministic and consistent with ADR 0032 and R66-5 once R68-4…R68-6 below are applied.
+  - The left-hand side of R68-5 strictly increases in D because F > 0, so D exists, is unique and is ≤ ceil(d / F).
+  - Helper FTE < 1: works, and the per-week load is ≤ h.
+  - D < n/5: the extra help days go unused and are not carried to another step.
+  - Several helpers: their capacity adds up; each helper has its own B_i.
+  - A 0-effort step books nobody.
+  - The one defect is the load split (F1).
+- **(2) The tail rule.** It is not sound as written (F2, F3, F4). Replacement below.
+- **(3) Key 2.** Sound in principle, but must be one shared predicate (F6). Stripping is acceptable only if the What-if and the plan import keep the key-2 position (F5). CP-SAT needs the objective tier as well as `_needs_greedy`. Monte Carlo needs nothing beyond the shared input.
+- **(4) Project-only steps.** Passed steps, exclusion, lab hold, effort split, category C, pins and timing all work once the per-project DAG and row order are explicit (F13) and F9, F10, F12, F14, F15 and F16 are fixed. Category C (R62-11) is data on J and L only, so it does not touch PS steps. The engine package has no step-id regex; the only patterns are in the services, schemas and frontend listed in F10 and F11.
+- **(5) Testability.** I73 and I74 as written are not fully testable (F4, F7, and I74's "restores" clause). Replacement text is below. The golden expectations are at the end of this entry.
+
+### Required changes: exact replacement text
+
+**R68-1 (shape), replace with:** A helper is `(project_id, step_id, engineer_id, help_days, unit, added_week)`.
+- `unit` is `weeks` or `days`.
+- `help_days` is 1..520. A typed week amount is 1..104 and is stored × 5.
+- `added_week` is the plan-clock week (ADR 0052) when the row was created or its amount last changed. The server sets it; it is never typed.
+- One row per (project, step, engineer), and at most 8 per step.
+- Engine input: `ProjectInput.step_helpers`, sorted by (step_id, engineer_id). That order is the helper order everywhere below. When empty it is omitted from the canonical / hashed form.
+
+**R68-2, append:**
+- A leader-team write (R66-3) that makes a step's helper a member of the team deletes that helper row in the same transaction. The deletion is listed in the same `project.update` audit.
+- As defence in depth, the engine ignores a helper who is a booked leader member of the project (warning `helper_is_leader`).
+
+**R68-4 (usable helper), replace with:** Take a step with remaining effort d > 0 that is placed by a search or as an In Progress / Blocked tail. Helper i is **usable** when all of the following hold:
+- it is in the scheduler input (I43) with a finite FTE h_i > 0;
+- it is not a booked leader member of the project;
+- it has no open-ended inactive range (R38-1) that starts at or before the step's earliest start;
+- its effective days n_i are > 0, where:
+  - n_i = `help_days` for a Not Started step;
+  - n_i = max(0, help_days − 5 × max(0, cw − max(actual_start_week, added_week))) for an In Progress / Blocked step. Days that have already passed since the help could start are used up.
+
+A helper that is not usable contributes nothing and is not booked. It is listed in the row's `helper_warnings` with `helper_unusable`, `helper_is_leader` or `helper_used_up`. This is never an error.
+
+A helper never stands in for a leader:
+- no leader → LEFT_OUT `no_leader` (R66-6);
+- every leader member at FTE ≤ 0 with design work left → `data_error` (ADR 0032), whether or not there are helpers.
+
+**R68-5 (span), replace with:** Let F be the leader rate (R66-5; the single leader's FTE for a team of one) and U the set of usable helpers.
+- For d > 0 the span is the smallest integer D ≥ 1 with F·D + Σ_{i∈U} h_i·min(D, n_i/5) ≥ d.
+  - Arithmetic is exact: h_i is its Numeric(3,2) decimal and n_i/5 is a rational.
+  - The left side strictly increases in D, so D is unique and D ≤ ceil(d/F).
+- With U empty, D = ceil(d/F), so R66-5 and ADR 0032 are unchanged.
+- Help days beyond D weeks are not used and are never carried to another step.
+- When d = 0 (skipped, passed, Done, or a tail with remaining 0) no helper is booked.
+- A frozen project is never stretched and never helped (R68-7).
+- The plan's `span` / `remaining_span`, and so `unconstrained_end_week`, use D over U.
+- R63-1 `off(p,s)` is unchanged: FTE 1.0 and no helpers.
+
+**R68-6 (booking), replace with:** Helper i ∈ U is booked for B_i = ceil(min(D, n_i/5)) whole weeks, from the step's start: s .. s+B_i−1. A partly used week is booked whole, and B_i ≤ D.
+- A searched step starts at the first s ≥ its earliest start where both of these hold:
+  - the leader side is free exactly as today for s..s+D−1. A single leader must be free (I1). In a team, every booked member must be free and supplying (R66-5).
+  - every helper in U is free (I1) and supplying (R38-1) for its own B_i weeks.
+- So the step waits for a busy helper.
+- If no s fits before the horizon, the step is LEFT_OUT with the usual horizon reason.
+- A searched helper booking never overlaps another design booking.
+
+**R68-7 (fixed rows), replace with:**
+- **Frozen projects, Done rows and pinned rows ignore helpers.**
+  - No helper is booked and the span is unchanged.
+  - On a frozen or pinned step with d > 0, each helper is listed in `helper_warnings` as `helper_ignored_fixed`.
+- **An In Progress / Blocked tail** has remaining r > 0 and is not held.
+  - It starts at t = max(cw, gate, actual_start_week) as today and never moves.
+  - Its usable helpers are taken in helper order. Helper i is accepted when, for the accepted set A ∪ {i}, every helper in it is free and supplying in t..t+B_j−1 at pre-booking time, with B_j computed from D′ = R68-5(r, A ∪ {i}). Otherwise it is left out with `helper_busy`.
+  - Adding a helper never raises D, so an accepted helper's B_j never grows and it stays free. The result is therefore unique.
+  - The tail spans D = R68-5(r, A) weeks. It books the leader side as today (regardless of conflict, R66-7) and each accepted helper on t..t+B_j−1.
+  - The same procedure applies when the tail is placed during the walk instead of at pre-booking.
+  - The plan's `remaining_span` uses every usable helper, so unconstrained ≤ constrained still holds (I16).
+
+**R68-8 (multi-resource), replace with:**
+- **Definition.** A schedulable project is `multi_resource` when either:
+  - (a) its run leader team books 2 or more members (R66-8 `leader_team` not NULL), or
+  - (b) it is not frozen and has at least one usable helper (R68-4) on a design step that, in the run's plan, is not skipped, not passed, not Done, not pinned, not in a Blocked hold, and has remaining effort > 0.
+- **One function.** A single engine function computes it from the run input. The greedy sort, the CP-SAT objective, the I30 / I37a / I73 checks, Monte Carlo and the served badge all read that function or the stored outcome field.
+- **Order.**
+  - Key 2 is `schedules_first` descending (see "Scheduling order" below).
+  - Keys 1 and 1a still come first. A queued P3 multi-resource project stays behind all counting work, and a non-frozen P4/Q is never scheduled (R42-3).
+  - Inside the group, keys 3–7 apply.
+- **VIP unchanged.** `is_vip`, the VIP board and its limits are unchanged. A multi-resource project is not a VIP.
+- **Serving.**
+  - The run stores `multi_resource` on each outcome, omitted when False.
+  - Project reads, the board, the register and the Gantt serve it from the active run (I9). A project with no outcome in the active run is served the same function on its live input.
+  - The badge reads "Multi-resource". It adds "schedules first" only when the project counts toward the year (not queued P3, not P4/Q).
+
+**"Scheduling order" key 2, replace with:** `2. schedules_first` descending, where `schedules_first = is_vip OR multi_resource OR keep_first` (ADR 0040; ADR 0077 R68-8 / R68-10; `keep_first` is only ever True in the What-if and the plan import). Such a project schedules before every project with the same keys 1 and 1a that is not `schedules_first`, whatever its band. I30, I37a, I51 and R42-9 read "key 2" as `schedules_first`. CP-SAT `objective_weights` gives the `schedules_first` tier the bonus the VIP tier has today.
+
+**R68-9 (run rows), replace with:**
+- **Fields.** A design run row with at least one booked helper stores, in helper order:
+  - `helpers: [{engineer_id, fte, from_week, weeks_booked, effort}]`, NULL when none;
+  - `helper_warnings: [{engineer_id, code}]`, NULL when none.
+- `from_week` is the step start for a searched row, or t for a tail. `weeks_booked` is B_i.
+- **Split of the row's effort d.** Exact arithmetic, then stored to 6 dp:
+  - capacity c_L = F·D for the leader side and c_i = h_i·min(D, n_i/5) for each helper, with C = c_L + Σc_i ≥ d;
+  - helper i's effort is d·c_i/C, spread evenly over its B_i weeks;
+  - the leader side takes d − Σ (stored helper efforts), spread over the row's booked weeks and split across members by R66-8.
+- **Guarantees.** Every share is ≥ 0, the row total is exactly d, and no engineer's week exceeds their FTE. `duration_weeks` stays d.
+- **Hub figures stay on the project's capacity hub,** whatever hub a helper belongs to: design load, booked, I6 and I25.
+- **Engineer-level readers see the helper's share:** per-engineer Capacity, Planning resource load, engineer status, delivery leader tails (R53-9), the Gantt tooltip and the exports.
+  - All of them, and the I1 check, read one engine function over the row: `row_engineer_weeks` → (engineer, week, effort).
+  - None of them re-derives it (I9).
+
+**R68-10, replace with:**
+- **Demand.** Run-independent demand (I25) is unchanged.
+- **What-if and plan import.**
+  - They strip helpers and teams (R66-9), but before stripping they set `ProjectInput.keep_first = multi_resource`, evaluated on the unstripped live input. Default False, omitted from the canonical form.
+  - Their baseline order therefore equals the live order, while the stripped project runs at single-leader speed.
+  - A project added in the What-if, or a file project from the import, has `keep_first = False`.
+- **CP-SAT.**
+  - A project with a leader team, a non-empty `step_helpers` or project-only steps goes through `_needs_greedy`.
+  - `objective_weights` uses the `schedules_first` tier.
+- **Monte Carlo** runs on the same input. Help days are never sampled.
+
+**R68-11, append:** The R38 run-dispatch condition also counts a helper booking of this engineer that ends after d (`from_week + weeks_booked − 1`).
+
+**R68-3 and R68-12:** ACCEPT as written.
+
+**I71, amend the span clause to:** "The span is `ceil(d / Σ fte)` for non-fixed rows **without `helpers`**; with helpers, I73 governs." I21's span clause gets the same exception ("…stretched by its leader's FTE, or the R68-5 D when the row has helpers").
+
+**I73, replace with:**
+- **(a) Which rows have helpers.** A design row has `helpers` only if it is a searched Not Started row, or an In Progress / Blocked tail of a non-frozen project with d > 0. Frozen, Done, pinned, skipped, passed and held rows have none.
+- **(b) Each listed helper:**
+  - is in the input with FTE > 0 and is not a booked leader member;
+  - has `from_week` equal to the searched row's start, or to the tail start t;
+  - is booked in exactly from_week .. from_week+weeks_booked−1;
+  - has weeks_booked = ceil(min(D, n_i/5)) ≤ D.
+- **(c) Span.** The booked span D is the smallest D that meets R68-5 over the listed helpers and their input n_i. D is end−start+1 for a searched row and end−t+1 for a tail.
+- **(d) Effort.** Every helper effort is ≥ 0 and ≤ fte × weeks_booked. The leader share is ≥ 0. The per-engineer shares sum to `duration_weeks` within 1e-6.
+- **(e) I1 over leaders and helpers together.** No engineer is on two design rows in one week. The only exception is a fixed-placement clash, which is flagged ENG_CONFLICT on both projects. A searched row's helper never clashes.
+- **(f) Order.** Each outcome's `multi_resource` equals R68-8 on the run input. In `scheduling_order`, no project with `schedules_first = false` comes before one with `schedules_first = true` when both share keys 1 and 1a.
+- **(g) No change without the feature.** An input with no team of 2 or more, no helper and every `keep_first` False gives a byte-identical canonical input and output to before ADR 0077.
+
+**R69-2 (id), replace with:**
+- **Format.** `PS-<n>`: n ≥ 1, from a database sequence, no leading zero, never reused, unique across projects.
+- **Storage.** A `workflow_step_templates` row with `project_id` set and `workflow_id` equal to the project's workflow.
+- **Pattern.** Every step-id pattern, on the server and in the frontend, accepts `^((PDD|OEM)-[A-Z]|PS-[1-9][0-9]{0,6})$`.
+- **Effort split.** `domain_constants.is_added_step_id`, or one replacement predicate `outside_effort_split`, is true for every `PS-` id.
+- **Labels and colours.** Every reader that maps a letter to a colour or label gives a PS step the neutral added-step colour and its own code, never a seeded letter. This covers xlsx_writer `step_slot` / `step_letter` and the Gantt URL filter.
+
+**R69-3, append:**
+- `predecessor_ids` must not be empty (422 `EMPTY_PREDECESSORS`).
+- **For `kind = lab`:** `chamber_ids` lists chambers of the project's lab region (422 `CHAMBER_NOT_IN_REGION`).
+  - It is required and non-empty when weeks > 0 and `lab_hold_weeks ≠ 0` (422 `PROJECT_STEP_NO_CHAMBER`).
+  - This is the auditor's default fix for F9. The orchestrator may replace it with an owner-confirmed alternative, but the dead end must not ship.
+- **Warnings returned by add and edit:**
+  - `will_be_passed`: R63-1 holds on the current input;
+  - `skipped_certification_off`: R62-2 applies;
+  - `moves_plan`: weeks > 0 or non-default precedence.
+
+**R69-4:** ACCEPT. Add: the chamber `allowed_stages` validator rejects removed (`removed_at`) template ids.
+
+**R69-5 (project rows), replace with:**
+- **The new row.** `plan_weeks = weeks`, `plan_gap_weeks = 0`, Not Started.
+  - `sequence_order` is one more than the project's row of `insert_after`.
+  - Every later row of the project shifts +1 in the same transaction. Project rows run 1..36.
+  - No other field of any other row is written.
+- **Effort split.** The step is outside the effort split (weight 0, R64-6 / R64-8), and ADR 0070 §G never revives it into the split.
+- **Engine input:**
+  - the PS step is a project-local template in `ProjectInput.extra_steps`: id, code, kind, predecessor_ids, successor_ids;
+  - its length is in `StepTimingInput.lead_weeks`, always set;
+  - its hold is in `lab_hold_weeks`;
+  - only for a project with live PS steps, the input also carries the project's row order for every step.
+- The engine never reads the lead-time table for a PS id.
+- **R64-4 amended:** a workflow-wide add inserts each project's copy immediately after that project's row of `insert_after_step_id`, and shifts every later row of the project, PS rows included.
+
+**R69-6 (precedence), replace with:**
+- **The project's DAG.** Take the workflow DAG, add each PS step with its `predecessor_ids`, and add each PS step to the predecessors of its `successor_ids`. This applies in this project only.
+- **When it is checked.**
+  - On every PS add, edit and remove.
+  - For every project with live PS steps of the workflow, also on every Workflow Settings precedence edit and every workflow-wide add. A failure is 422 `CYCLE` naming the project.
+- **What is checked:**
+  - no cycle and no self-reference;
+  - ids are within the project's live steps;
+  - a successor may not also be a predecessor;
+  - only the workflow's first step may have no predecessor.
+- **Engine.**
+  - It builds the project's workflow from this DAG and the project's row order. The walk order is Kahn's, with ties broken by (project sequence_order, step_id).
+  - Release / gate, start anchors, passed steps (R63-1, `PassedStepRow`, `live_passed_step_ids`), the Blocked hold, pins, timing and the R33-6 one-leader rule all use it.
+  - A project whose DAG is invalid on the run input is a `data_error` for that project only, never a run-wide ValueError.
+
+**R69-7 (scheduling), replace with:** The step is scheduled by kind, as R64-9 / R64-10:
+- **design** books the leader team, and may take helpers (ADR 0077);
+- **elapsed** books nothing;
+- a step with **0 weeks, or excluded,** is skipped at max(predecessor end);
+- **lab** books a chamber whose `allowed_stages` contain the id, or whose id is in the step's `chamber_ids`. Only the run input's `allowed_stages` gain the id; the chamber row is not written.
+- Certification off skips a full-room PS lab step (R62-2).
+- A PS step takes part in passed steps (ADR 0072) like any step.
+
+**R69-8, append:**
+- Kind can't change away from design while the step has helpers (422 `PROJECT_STEP_HAS_HELPERS`).
+- A hub change that changes the project's workflow is refused while the project has live PS steps (422 `PROJECT_STEPS_PRESENT`).
+
+**R69-9 (remove), replace with:** Remove does all of the following:
+- deletes the project's step row together with its progress, pins, timing, exclusion and helpers for the step;
+- sets `removed_at` on the template row;
+- gives every PS step whose predecessors listed the removed step the removed step's predecessors instead (bridged, deduplicated), so it keeps its order and is never left with none;
+- removes the extra edge from global successors;
+- removes the id from every chamber's `allowed_stages` and every step's `chamber_ids`;
+- shifts later rows −1;
+- writes the audit and recalculates.
+
+A removed id is never valid for chambers, pins or progress writes. Stored runs keep their rows (I14). A step with actuals or progress can still be removed; the dialog warns.
+
+**R69-10, replace with:**
+- At most 10 live PS steps per project (422 `PROJECT_STEP_LIMIT`).
+- **What-if:** keeps them (its input carries `extra_steps`).
+- **Plan import:**
+  - live projects in the merge baseline keep them;
+  - a project replaced by a file row has none;
+  - the file has no column for them.
+- **CP-SAT:** such projects go through greedy.
+- **Monte Carlo:** perturbs a PS step's length like any `lead_weeks` (R10 floor).
+- **Demand (I25):** counts a PS step's eff and rem like any step of its kind. `LiveStepRow.lead_weeks = plan_weeks`, effort weight 0.
+
+**I74, replace with:**
+- **(a) Adding a 0-week step changes nothing.** This applies to a project whose row order is a topological order of its DAG, when the PS step has 0 weeks and the default precedence.
+  - Every pre-existing step keeps its start, end, engineers, chamber, lab hold and passed flag, and the completion week is the same.
+  - The only changes are later rows' `sequence_order` +1 and one skipped row at max(predecessor end).
+  - Every other project's input and rows are byte-identical.
+- **(b) Never in the effort split.** A PS step has `effort_weeks` NULL, and a figure never changes its length (I26).
+- **(c) No lead-time table.** No PS id is read from the lead-time table; I29 reads its eff from `lead_weeks`.
+- **(d) Removal restores the input.** Removing a PS step that no other PS step depends on restores the project's run input to what it was before the add, apart from edits made since.
+- **(e) No change without the feature.** A project with no PS step has a byte-identical canonical input and output to before ADR 0078.
+
+### Golden-file expectations
+
+**Byte-identical (must not be regenerated).** These cover inputs with no team of 2 or more, no helper and no PS step:
+- the existing goldens (`test_golden_files.py`, `test_p9_golden.py`);
+- every pre-P68 stored-run hash.
+
+**Omitted from the canonical forms at their defaults:**
+- input: empty `step_helpers`, empty `extra_steps`, the row order, and `keep_first` False;
+- output: `multi_resource` False, and `helpers` / `helper_warnings` NULL.
+
+**P66 team tests whose order now changes.** Fixtures that put a team project with non-VIP competitors will reorder (hosted plans too, OQ #130.3). They must be re-baselined explicitly, citing ADR 0077, with the order diff in the test docstring. Never regenerate them in bulk.
+
+**New goldens to add:**
+1. a single leader with one days-helper (n = 3) and one weeks-helper (n = 10);
+2. a team plus a helper, with F1's over-covered case showing the leader share ≥ 0;
+3. a tail with one helper busy and one used up;
+4. a multi-resource project against a VIP, a queued P3 and a frozen project;
+5. a 0-week PS step (I74a);
+6. a PS design step with weeks > 0;
+7. a PS lab step with `chamber_ids`;
+8. removal of a PS step with a PS successor (bridging);
+9. a What-if no-op with a team project (baseline order equals live order).
+
+### Owner confirmations for the orchestrator (these are auditor defaults; they do not block engine work)
+
+- **(a)** A tail's help counts from the later of the step's actual start and the week the helper was last saved (R68-4 `added_week`).
+- **(b)** Admin picks the chamber(s) for a project-only lab step (R69-3 `chamber_ids`).
+- **(c)** The What-if and the plan import keep the live key-2 position (`keep_first`).
+
+### Note for security-auditor
+
+A cross-hub helper's engineer-level load becomes visible on another hub's project surfaces. That is GDPR personal data (OQ #8). Check hub scoping on the helper fields of the Gantt tooltip, resource load and exports.
+
+## 2026-12-18 — P67-T02 (backend-builder): continuous rank numbers across bands (ADR 0076; not committed)
+
+- **Core (`backend/services/band_rank.py`):** `band_sizes()` is still one windowed query per request, never per row and never hub-scoped. It now also reads each member's `hub_id` and `band_rank`.
+  - `BandSizes` gains `band_offset(priority)`, `hub_band_offset(priority, hub_id)` and `overall(project_id) -> OverallRanks` (a TypedDict of the six fields). Band order is `OVERALL_BAND_ORDER` = P1, P2, P3, P4, Q (from `dc.PRIORITY_ORDER`).
+  - `with_band_size()` fills the six fields too. They are null exactly when `band_rank` is null (R67-5). `OVERALL_RANK_FIELDS` names them.
+  - Storage, `band_rank` density, scheduling and I37 are unchanged. No migration.
+- **New read-only response fields (all `int | null`)** for the frontend mirror (P67-T03):
+  - On `ProjectRead` (so also `ProjectListItem` and `WorkspaceProject`), `ProjectFilterRow` (`GET /dashboard/projects`) and `PriorityBoardCard`: `overall_rank`, `overall_rank_first`, `overall_rank_last`, `hub_overall_rank`, `hub_overall_rank_first`, `hub_overall_rank_last`.
+  - On `PriorityMoveResponse` (band-rank confirm only, null on a priority move): `overall_rank`, `hub_overall_rank` after the move.
+  - Readers covered: `GET /projects`, `GET /projects/{id}`, the create/PATCH/submit/register responses (via `with_band_size` / `project_read_for`), the Gantt freeze response, the Workspace, `GET /dashboard/projects`, `GET /priority-board`, and the band-rank confirm. The `ProjectListItem` CSV/XLSX export (`export_builder`) picks the six columns up automatically.
+- **New request fields** on `BandRankPreviewRequest` / `BandRankMoveRequest` (`POST /projects/{id}/band-rank[/preview]`): `to_overall_rank`, `to_hub_overall_rank`. Both are strict JSON ints.
+  - The server converts them to the existing `to_rank` / `hub_rank` move (`services/priority_preview.py::resolve_overall_rank`, read from `band_sizes`; under the band-rank lock on confirm).
+  - Outside the project's own band range: **422 `RANK_OUTSIDE_BAND`**. The `detail` names the range, e.g. "That rank is outside P2. P2 ranks are 4–8." or "... P2 ranks in this hub are 3–5." (en dash).
+  - More than one of `to_rank` / `hub_rank` / `to_overall_rank` / `to_hub_overall_rank`: 422 `RANK_AND_HUB_RANK` (existing code, new message "Give one rank only: ..."). With an anchor: 422 `ANCHOR_AND_RANK`. Unranked: 409 `NOT_RANKABLE`.
+  - The preview token binds the typed overall number (key present only for an overall request, so earlier tokens are unchanged). The audit row `project.band_rank_move` adds `requested_overall_rank` / `requested_hub_overall_rank` next to the resolved `requested_rank` / `requested_hub_rank`.
+- **Registration create/PATCH and `POST /projects/register-edits`:** no change. They never carried a rank (ADR 0064 R1, `extra="forbid"`); the form and grid rank inputs use the band-rank endpoints above, so `to_overall_rank` / `to_hub_overall_rank` there is the whole write side.
+- **Register export (R67-7):** `services/register_export.py::register_cells` writes "Hub rank" = `hub_overall_rank`, "Global rank" = `overall_rank`.
+  - What-if register import (`services/whatif_import_register.py`): "Global rank" is still the rank input. It now reads the overall number back. `RegisterContext.band_offsets` (full band, from `band_sizes`) converts it to the in-band rank, so an unchanged download re-imports unchanged.
+  - A number at or before the band's first gives warning `RANK_INVALID` ("Rank N is before P2: P2 ranks start at 33; it is ignored."). There is no upper bound, as before.
+- **Contract (`tests/test_openapi_frontend_contract.py`):** the 26 response fields are in `_PENDING_FRONTEND_FIELDS` ("P67-T03 frontend mirror"). The two request fields are in `_P67_PENDING_RANK_REQUEST_FIELDS` (`test_band_rank_request_union_p36_to_rank`). P67-T03 must remove both entries when it mirrors them; a stale entry fails the test.
+- **Tests:**
+  - New `backend/tests/test_p67_continuous_rank.py`, 11 passed. It covers: served on 5 reads; I72 no gap overall and per hub; unranked null; Hub Planner same numbers; boundary 32 → 33; write by overall (same place as `to_rank`, other bands and priorities untouched, I37b, audit) and by hub overall; current number unchanged; `RANK_OUTSIDE_BAND` (preview and confirm, global and hub) and the other errors with no write; export columns; reads never change a scheduling key.
+  - Updated for ADR 0076: `test_p11_priority_move::test_post_unchanged_writes_nothing` (exact-dict pin, plus the 2 null fields) and `test_p58_projects_list_round_trip::test_p60_hub_rank_is_read_only_and_global_rank_is_the_input` (Alpha's Global rank is now 2 because one P1 project comes first; an edit to 3 is in-band 2).
+  - Run: 35 rank/register/export/What-if test files + contract + p32 → 899 passed.
+  - mypy: clean on every touched file (`dashboard.py`'s `_has_stage_progress` errors are pre-existing).
+  - ruff check: clean on touched files. The pre-existing E501 is in `services/whatif_import.py:354` and `test_openapi_frontend_contract.py:1242`. `ruff format` drift is also pre-existing in these files and was not reformatted.
+- **Not touched:** `frontend/`, `backend/scheduling/`.
+
+## 2026-12-18 — P67-T03 (frontend-builder): continuous rank numbers shown and typed (ADR 0076; not committed)
+
+**Read:** DOMAIN_RULES "Continuous rank (ADR 0076)" R67-1…R67-7 + I72 and "Hub rank (ADR 0068)"; ADR 0076; MEMORY "P67-T02 (backend-builder)" (the API contract).
+
+- **Types (mirrors, all `number | null`, required like `hub_rank`):** `overall_rank`, `overall_rank_first`, `overall_rank_last`, `hub_overall_rank`, `hub_overall_rank_first`, `hub_overall_rank_last` on `ProjectRead` (so `ProjectListItem` / `WorkspaceProject`), `ProjectFilterRow` (`surfaces/dashboard/api/types.ts`) and `PriorityBoardCard`. `PriorityMoveResponse` gains optional `overall_rank` / `hub_overall_rank`.
+- **Request (`lib/api/priority-move.ts`):** two new placements, `BandRankOverallRankPlacement { to_overall_rank }` and `BandRankHubOverallRankPlacement { to_hub_overall_rank }`. `placementBody` sends only the key of its own form. `placementTargetRank` reads all four rank fields. New code constants `RANK_OUTSIDE_BAND` and `RANK_AND_HUB_RANK`.
+- **Display rule (`lib/hub-rank.ts`, rewritten):** `RankFacts` now holds the six P67 fields. `rankFactsOf(row, priority, hub)` picks them off any row.
+  - Hub line: "#11 in PD-India · P2 · ranks 11–14". Global line: "Global: #33 in P2, all hubs · ranks 33–60". The global line appears only without a hub filter (ADR 0068 unchanged).
+  - `rankRangeHint(facts, 'global')` gives "P2 ranks are 33–60". `rankRangeHint(facts, 'hub')` gives "P2 ranks in PD-India are 11–14" ("this hub" when the hub name is unknown).
+  - `isFirstInHub` / `isLastInHub` compare the served number with the served `_first` / `_last`.
+  - The per-band "of n" is gone everywhere: overall numbers have no "of" (35 of 12 would be wrong). The served range replaces it.
+  - No arithmetic: every number printed is a served field.
+- **Surfaces:**
+  - **Priority board** (`board-card.tsx`, `board-list-row.tsx`): show `hub_overall_rank`, with `overall_rank` in the globe marker and on hover. ↑ is disabled at the served range's first (`knownFirst`, a new prop on `BandRankStepButtons`). ↓ stops at the hub's last (`board-column`). Typed values and ↑ / ↓ send `{ to_hub_overall_rank }` (`PriorityBoardPage.rankTo`). The pending card is shown beside its anchor through `displayPlacementForHubRank(..., 'hub_overall_rank')`.
+  - **Board drag stays relative.** The body is unchanged (anchors; `{ hub_rank }` from the in-band `hub_rank` with a hub filter). Only the dialog / announcement copy now reads the overall numbers (`positionForPlacement` / `hubRankForPlacement` take an optional key, default unchanged).
+  - **Projects register** (`projects-table.tsx` Rank column): shows the hub number and the globe marker. The range is an sr-only description on the input and is in the tooltip. Sorting is unchanged: band then `band_rank`, which is the same order as the overall numbers.
+  - **Registration form** (`band-rank-field.tsx`): `BandRankField` now takes `ranks: ServedRanks | null`, replacing `rank` / `size` / `globalRank` / `globalSize`. It shows "Rank in PD-India · P2: [flag] [11] [globe 33] P2 ranks in PD-India are 11–14". The hint is visible and is the input's `aria-describedby` (new `describedBy` prop on `BandRankInput`). `EditableBandRank` gains `hint` / `hintVisible` / `kind` / `marker`. `useRequestBandRank` sends `{ to_hub_overall_rank }`, or `{ to_overall_rank }` with `kind: 'global'`; no caller uses `'global'` today, because the hub number is always the one edited (ADR 0068).
+  - **Workspace details panel:** "#11 in PD-India · P2" plus the globe marker. The served overall line is on hover.
+  - **Dashboard register:** its type is mirrored. The Dashboard register (`register-columns.tsx`) shows no band / hub rank today; its "#n" is `priority_rank`, the score order, which is a different thing. So the dashboard has no display change. The Projects page register reads the same `ProjectFilterRow` and is covered above.
+  - `GlobalRankMarker`'s prop is renamed `bandRank` → `rank` (it now gets `overall_rank`).
+- **Errors:** `API_ERROR_MESSAGES` gains `RANK_OUTSIDE_BAND` and `RANK_AND_HUB_RANK`.
+  - `apiErrorMessage` prefers the server `detail` for `RANK_OUTSIDE_BAND` (new `DETAIL_FIRST_CODES`), because the detail names the range. The fixed copy is the fallback.
+  - The move flow's `rankErrorCopy` shows the detail plus " Nothing was changed.". There is no client-side range check: an out-of-range number is sent and the server answers.
+- **Contract test** (`backend/tests/test_openapi_frontend_contract.py`, the only backend file touched):
+  - Removed the 26 P67 `_PENDING_FRONTEND_FIELDS` entries and the `_P67_PENDING_RANK_REQUEST_FIELDS` constant.
+  - `test_band_rank_request_union_p36_to_rank` now resolves the two new TS placements, and the union equals the backend fields exactly.
+  - Added both placements to CONTRACT_TABLE as `subset` of `BandRankPreviewRequest`; the coverage check requires it.
+  - Result: 278 passed. ruff: only the pre-existing E501 (PRIORITY_LABELS regex line, now 1231).
+- **Tests:**
+  - Rewritten `band-rank-field.p60.test.tsx` (9 tests): tooltip; the 32 → 33 boundary; range hints; visible hint as the accessible description; hub filter; typing sends `{ to_hub_overall_rank }`; out-of-range is still sent; axe on the editable and read-only field (0 serious).
+  - New block in `PriorityBoardPage.rank-controls.test.tsx` (5 tests): boundary display and hover text; ↑ disabled at 11; ↓ sends 12; hub filter; `RANK_OUTSIDE_BAND` server detail and fallback copy.
+  - `projects-table.p54-rank.test.tsx`: boundary, hover, and typed overall number with its description.
+  - New `details-panel.p67.test.tsx` and `lib/api/priority-move.p67.test.ts`. `error-messages.test.ts` has the new codes.
+  - Updated existing tests: board ↑ / ↓ / typed now expect `to_hub_overall_rank`; form p54 shows the range hint instead of "of 42".
+  - Fixtures: the six fields are added (null, or mirroring the in-band numbers for P1 board fixtures).
+- **Verify:**
+  - `tsc -p tsconfig.app.json` clean. eslint 0 errors (21 warnings, all pre-existing).
+  - vitest full run: 2759 passed, 1 failed. The failure is the known pre-existing app.test "navigates to the Project Execution Timeline".
+  - No new dependency, so no bundle change.
+- **Not touched:** `backend/` apart from the contract test, and `backend/scheduling/`. Nothing committed.
+
+## 2026-12-18 — P68-T03 + P69-T02 (algorithm-engineer)
+
+Engine side of ADR 0077 (step helpers, multi-resource schedules first) and ADR 0078 (project-only steps), built to the P68-T02 workflow-auditor ruling. Where the ruling and DOMAIN_RULES differ, the ruling's text wins. Only `backend/scheduling/`, its tests, and one predicate in `backend/domain_constants.py` were changed. Nothing committed.
+
+**Contract for the backend-builder (exact names).**
+- **New input types** (`scheduling.types`, re-exported from `scheduling`):
+  - `StepHelperInput(step_id: str, engineer_id: str, help_days: int, added_week: int)`.
+  - `ProjectStepInput(step_id: str, code: str, kind: str, predecessor_ids: tuple[str, ...], successor_ids: tuple[str, ...] = (), chamber_ids: tuple[str, ...] = ())`.
+- **New `ProjectInput` fields**, in this order after `leader_team`:
+  - `step_helpers: tuple[StepHelperInput, ...] = ()`. Send it sorted by (step_id, engineer_id); the canonical form sorts it anyway.
+  - `keep_first: bool = False`. The backend never sets it. Only What-if and plan_import get it, via `strip_teams_and_helpers`.
+  - `extra_steps: tuple[ProjectStepInput, ...] = ()`. These are the project's live PS steps. `chamber_ids` is read on lab steps only, and unknown ids are ignored.
+  - `step_order: tuple[str, ...] = ()`. Every step id of the project (workflow + PS) in row order. Send it **only** when the project has live PS steps; a `step_order` with no `extra_steps` is a per-project data_error.
+- **Input-build rules for PS steps:**
+  - Each PS step has a `StepTimingInput` row with `lead_weeks` always set (= `plan_weeks`), and `lab_hold_weeks` for room weeks. Without `lead_weeks` the project is a data_error.
+  - Global `workflow_steps` must not contain PS rows.
+  - `lead_times` must not contain PS rows (I74(c) flags them).
+  - Pins, progress, timing, exclusion (`lead_weeks = 0`) and passed steps take PS ids like any step.
+  - Demand: `LiveStepRow.lead_weeks = plan_weeks`, `effort_weight_weeks = 0`.
+- **New output fields:**
+  - `StepSchedule.helpers: tuple[StepHelperBooking, ...] | None = None` and `StepSchedule.helper_warnings: tuple[StepHelperWarning, ...] | None = None`. Both come after `no_leader`.
+  - `StepHelperBooking(engineer_id, fte: float, from_week: int, weeks_booked: int, effort: float)`. `effort` is rounded to 6 dp, and the helper is booked weeks `from_week .. from_week + weeks_booked - 1`.
+  - `StepHelperWarning(engineer_id, code)`. Warnings are sorted by engineer_id, and the field is None when there are none.
+  - `ProjectScheduleOutcome.multi_resource: bool = False` (last field).
+  - Every new field is omitted from the canonical input/output dicts at its default, so pre-P68 hashes and goldens are byte-identical.
+- **Warning codes** (`scheduling.step_helpers`, re-exported):
+  - `HELPER_UNUSABLE = "helper_unusable"`
+  - `HELPER_IS_LEADER = "helper_is_leader"`
+  - `HELPER_USED_UP = "helper_used_up"`
+  - `HELPER_BUSY = "helper_busy"` (tail only)
+  - `HELPER_IGNORED_FIXED = "helper_ignored_fixed"` (frozen project or pinned step)
+  - All of them are in `HELPER_WARNING_CODES`.
+  - Limits: `MAX_HELPERS_PER_STEP = 8`, `HELP_DAYS_MIN = 1`, `HELP_DAYS_MAX = 520`.
+  - A malformed helper raises `ValueError` (configuration level, like timing): a non-design step, an unknown step, help_days out of range, added_week < 1, a duplicate (step, engineer), or more than 8 on a step. The server must refuse these with a 422 first.
+- **Functions the backend calls:**
+  - `row_engineer_weeks(row, *, fixed: bool = False, weekly: Mapping[int, int | float | Fraction] | None = None) -> tuple[tuple[str, int, Fraction], ...]`
+    - Returns (engineer_id, week, effort) for one design row, covering the leader side (team split by fte/F, or 1/k when `fixed`) and every helper (e_i / B_i on each booked week). The efforts sum to `duration_weeks`.
+    - `row` is a `StepSchedule` or a stored mapping (dict `helpers` / `leader_team` are read as stored; malformed helper entries are skipped).
+    - `weekly`: the leader-side per-week baseline (e.g. the backend's own Done/In Progress spread). The default is an even split of `duration_weeks` over start..end. Weeks from the earliest helper `from_week` on share the leader-side rest evenly.
+    - Every per-engineer weekly load reader (utilization, capacity, matrix, tail flags) should go through it. I1 does.
+  - `multi_resource(project: ProjectInput, plan: ProjectPlan | None, engineers_by_id: Mapping[str, EngineerInput]) -> bool`. True when (a) a team books 2+ members, or (b) the project is not frozen and some step of a plan without a data_error has a usable helper.
+  - `multi_resource_by_project(schedule_input: ScheduleInput) -> dict[str, bool]`. The same value the run puts on the outcomes; use it for a served badge without a run.
+  - `schedules_first(project: ProjectInput, is_multi_resource: bool) -> bool` = `is_vip or is_multi_resource or keep_first` (scheduling key 2).
+  - `strip_teams_and_helpers(schedule_input: ScheduleInput) -> ScheduleInput`. Sets `keep_first = keep_first or multi_resource` on the **unstripped** input, then drops `leader_team` and `step_helpers`. It returns the input itself when there is nothing to strip. `WhatIfBaseline` uses it, so plan_import / What-if services that build a baseline get it for free. `leaders.without_leader_teams` is kept but no longer used by What-if.
+  - `analyse_project(project, workflow, lead_time_table, *, leader_fte=None, current_week: int | None = None, engineers_by_id: Mapping[str, EngineerInput] | None = None) -> ProjectPlan`. Helpers are planned only when both `current_week` and `engineers_by_id` are passed.
+  - `objective_weights(projects, schedules_first: Mapping[str, bool] | None = None)` (cp_sat).
+  - From `scheduling.project_steps`, re-exported: `is_project_step_id`, `PROJECT_STEP_ID_PATTERN = r"^PS-[1-9][0-9]{0,6}$"`, `MAX_PROJECT_STEPS = 10`, `project_workflow(project, workflow) -> (Workflow, error | None)`, `chambers_with_project_steps(chambers, projects)`.
+- **`backend/domain_constants.py` change (for the backend-builder).**
+  - New `is_project_step_id(step_id) -> bool`, the same rule as the engine pattern.
+  - `is_added_step_id` now returns True for `PS-<n>` ids, so every caller that keeps ADR 0073 added steps out of the R2 effort split keeps PS steps out too (R69-5 / I74(b)).
+  - Check any caller that uses `is_added_step_id` to mean "letter O-Z" (e.g. letter-based code allocation); none was changed here.
+
+**Engine behaviour.**
+- **Span (R68-5).** The span D is the smallest D >= 1 with F·D + Σ h_i·min(D, n_i/5) >= d, computed in exact `Fraction`s (`helper_span`). Helpers are booked whole weeks, B_i = ceil(min(D, n_i/5)), from the step start.
+- **Searched steps.** A searched design step waits until the leader side and every usable helper are free and supplying (R38) in their weeks. Usability is checked again at the real start week; an open-ended inactive range starting <= that week makes the helper unusable.
+- **Tails (R68-7).** A tail starts at t = max(cw, gate, actual_start) and never moves. Helpers are accepted in helper order; one that is not free gets `helper_busy`. n_i on a tail = max(0, help_days − 5·max(0, cw − max(actual_start, added_week))), and 0 gives `helper_used_up`. Pre-booked tails and walked tails use the same `_place_tail`.
+- **Effort (R68-9).** e_i = d·c_i/C rounded to 6 dp, and the leader side takes the rest, which is never negative (F1).
+- **Scheduling order.** Key 2 is `schedules_first` in greedy, CP-SAT (objective tier, F6), solver comparison, I30 / I37a / I73(f) and Monte Carlo. Monte Carlo re-runs greedy, so it keeps the helpers. CP-SAT sends projects with helpers or extra steps through greedy (`_needs_greedy`).
+- **Project-only steps.** `project_workflow` builds the project's DAG: the workflow, plus PS predecessors, plus each PS step added to its successors' predecessors. Kahn's order is tie-broken by (row order, step_id). Release, gates, passed steps, pins, timing, the Blocked hold and the one-leader rule all run on it.
+  - An invalid DAG or row order, or a missing `lead_weeks`, is a per-project `data_error` ("invalid project steps: ..."), never a run-wide raise.
+  - The lead-time table is never read for a PS id (`table_lead_weeks`). This fixes KeyErrors in `analyse_project`, `invariants._input_lead` and `demand.check_i33_step_exclusion`.
+  - Chamber `allowed_stages` gain PS ids only in the run's copy.
+- **Invariants.**
+  - I73 (helper rows): weeks, from_week, fte, effort sum, listed and usable, no duplicate, valid codes, the multi_resource flag, and order per tier. I74 (PS ids not in the lead table, invalid DAG means data_error, row sequence_order follows the project order).
+  - I1 counts helper weeks. I21 checks the helper span on Not Started rows and tails. I71 skips ceil(d/F) on rows with helpers but still checks supply.
+- **Interpretations (no ruling text covered these):**
+  1. On a tail, the effort split uses the remaining r, not d, so I73(d) holds over the tail weeks.
+  2. Plan-time usability uses the cw-based earliest start; the walk re-checks at the real start.
+  3. For a data_error plan, `multi_resource` is team-only (a).
+  4. A booked team member listed as a helper gets `helper_is_leader`.
+  5. Done and held (Blocked) rows carry no helpers and no warnings.
+  6. An unknown `chamber_ids` id is ignored.
+  7. I74(a)/(d)/(e) are covered by goldens, not by runtime checks.
+  8. A Blocked PS step holds its successors exactly as a Blocked workflow step does.
+- **Bug fixed during the goldens:** `project_workflow`'s idempotency short-cut accepted an extra step that reused a workflow id (e.g. `PDD-B`). It now only short-cuts for well-formed PS ids.
+
+**Goldens and tests.**
+- New `backend/tests/scheduling/test_p68_step_helpers.py` (37 tests; goldens 1–4 and 9) and `backend/tests/scheduling/test_p69_project_steps.py` (29 tests; goldens 5–8, every invalid-DAG case, I74 negatives, Monte Carlo, demand I33, CP-SAT, What-if). Every week in them is hand-derived in the docstrings.
+- Re-baselined one by one with an ADR 0077 note and the order diff: `test_p66_leader_team.py::test_golden_team_waits_for_a_member_held_by_a_higher_priority_project`. The order changed from ("hi","team","lo") to ("team","hi","lo"): team A 31..32 / B 33, hi and lo A 34..39 / B 40..42. The CP-SAT fallback test docstring next to it was updated; it no longer diverges.
+- Default-field omission lists were extended (no digest changed) in test_p33_gaps, test_p36_band_rank, test_p37_current_week (pre-P37 digests unchanged), and test_p40_step_pins (field-order tails).
+- `test_golden_files.py` and `test_p9_golden.py` were untouched and pass byte-identical.
+- **Backend tests that may reorder:** any backend fixture with a 2+ member team, or a helper, against non-VIP competitors. In the run below, tests/test_p64*, test_p66*, test_p67*, test_whatif_audit_2026_11_23 and test_p50_plan_import_bands_window passed (142).
+
+**Verify.**
+- `cd backend && pytest -c pytest-scheduling.ini`: **1159 passed**, coverage **95.85%** (step_helpers 98%, project_steps 97%, greedy 96%, invariants 94%).
+- ruff check and format are clean on `scheduling/`, `domain_constants.py` and the touched tests.
+- mypy on `scheduling/*.py` (selftests excluded) + `domain_constants.py` + the two new tests: only the 38 pre-existing OR-Tools stub errors in `cp_sat.py`, none on changed lines.
+
+## 2026-12-18 — P68-T04 + P69-T03 (backend-builder)
+
+**Scope.** The backend for ADR 0077 (step helpers, the multi-resource marker) and ADR 0078 (project-only steps), following DOMAIN_RULES R68/R69 as ruled in "P68-T02 (workflow-auditor)". It calls the engine contract from "P68-T03 + P69-T02". `backend/scheduling/` and `frontend/` were not touched. Nothing is committed.
+
+**Migration `p76a_helpers_project_steps`** (down_revision `p75a_leader_team`; the single head).
+- Additive only, with no UPDATE, DELETE or TRUNCATE of business rows.
+- New table `project_step_helpers`:
+  - columns id, project_id (FK CASCADE), step_id (FK workflow_step_templates), engineer_id (FK), help_days smallint 1..520, unit 'weeks'|'days', added_week, timestamps;
+  - UNIQUE (project_id, step_id, engineer_id);
+  - CHECK `unit <> 'weeks' OR help_days % 5 = 0`.
+- `schedule_run_project_steps.helpers` and `.helper_warnings`: JSONB, nullable.
+- `schedule_run_project_outcomes.multi_resource`: bool NOT NULL, default false.
+- `workflow_step_templates` gains `project_id` (FK, indexed), `successor_ids` JSONB, `chamber_ids` JSONB and `removed_at`.
+- The new sequence `project_step_id_seq` gives `PS-<n>` ids, which are never reused.
+- The unique key `(workflow_id, sequence_order)` becomes the partial unique index `uq_workflow_step_templates_global_sequence ... WHERE project_id IS NULL`.
+- The 1..26 CHECK becomes: global rows 1..26, project rows 1..36.
+- The downgrade refuses (raises) while any project-only row exists.
+- up/down/up is proven in `test_p69_project_steps_api.py::test_p76a_migration_up_down_up`.
+- `test_p66_leader_team::test_p75a_migration_converts_and_up_down_up` now upgrades to `p75a_leader_team` rather than `head`.
+- `test_migrations.EXPECTED_TABLE_COUNT` was stale at 38 (a known failure since P36). It is now 46, re-counted (45 at p75a, +1). `PRE_P33_TABLE_COUNT` = 38 - 2 is unchanged in value.
+
+### API contract: step helpers (P68)
+
+**Write.** `step_helpers` on `POST /projects` and `PATCH /projects/{id}`.
+- The field replaces the whole list: `[{step_id, engineer_id, amount, unit}]`.
+  - `step_id`: a step id (pattern `^((PDD|OEM)-[A-Z]|PS-[1-9][0-9]{0,6})$`).
+  - `amount`: a strict int.
+  - `unit`: `"weeks"|"days"`; extra keys are forbidden.
+  - `[]` clears the list. Omitting the field leaves it unchanged. `null` gives 422 `NULL_NOT_ALLOWED`.
+- 422 codes:
+  - `HELPER_AMOUNT_RANGE`: weeks 1..104, days 1..520.
+  - `HELPER_DUPLICATE`: the same (step, engineer) twice.
+  - `HELPER_LIMIT`: more than 8 helpers on one step.
+  - `HELPER_STEP_NOT_DESIGN`: the step is not a live design step of the project's workflow or its own steps.
+  - `UNKNOWN_HELPER`: no such engineer.
+  - `HELPER_INACTIVE`.
+  - `HELPER_IS_LEADER`: the engineer is in the stored team, or in the team sent with the same request.
+- Stored `help_days` = amount × 5 for weeks, else amount.
+- `added_week` is set on the server from the plan clock when a helper is created or its `help_days` changes. A change of unit only keeps it.
+- Base conflict (ADR 0059): `base.step_helpers` is compared as a set against the stored list. A stale base gives 409 with a conflict on field `step_helpers`, whose `current_value` is the stored list.
+- Audit: `project.update` with `before_state.step_helpers` / `after_state.step_helpers` = `[{step_id, engineer_id, amount, unit}]`, sorted. Sets `schedule_stale` and `schedule_inputs_changed`; recalc follows the PATCH as before.
+- A leader-team write (`leader_engineer_ids` or `leader_engineer_id`) that makes a helper a leader deletes that helper row. The deletion shows in the same audit row's before/after `step_helpers`.
+- A workflow change (hub change) clears every helper.
+- RBAC and hub scope are as for the project PATCH and registration. A scoped Hub Planner outside the hub gets 404.
+
+**Reads.**
+- `step_helpers: [{step_id, step_name, engineer_id, engineer_name, amount, unit, help_days, added_week}]` on ProjectRead, ProjectListItem and WorkspaceProject.
+- `multi_resource: bool` on ProjectRead, ProjectListItem, WorkspaceProject, ProjectFilterRow (dashboard and register), PriorityBoardCard and GanttProjectRow.
+  - The value comes from the active run's outcome. With no outcome, and only for projects with a team or helpers, it is `multi_resource_by_project` over the live input; otherwise false.
+- On GanttStepRow:
+  - `helpers: [{engineer_id, name, fte, from_week, weeks_booked, effort}] | null`;
+  - `is_project_step: bool`.
+
+**Load.** Per-engineer readers use `run_row_leaders.row_engineer_spans` and `split_weekly`, which now include helper spans through `scheduling.row_engineer_weeks`. That covers capacity, planning, engineer status, the deactivation `active_run_books_after` check and delivery tails. Hub figures stay on the project's capacity hub.
+
+**Deactivation (R68-11).** The open projects where the engineer is a helper are locked `FOR UPDATE` (with the scope check), and the engineer is removed silently: one `project.update` audit with `cause = "engineer_deactivated"`. A schedulable project joins the existing R38 recalc dispatch.
+
+**Engine input and output.**
+- `ProjectInput.step_helpers` is sorted by (step_id, engineer_id). It is filtered to live design steps, at most 8 per step, within range.
+- Run rows persist `helpers` and `helper_warnings`; outcomes persist `multi_resource`.
+
+### API contract: project-only steps (P69)
+
+**Endpoints** (router `api/routers/project_only_steps.py`).
+- `GET /projects/{id}/steps` gives `ProjectStepsRead{project_id, workflow_id, steps: ProjectStepRead[], project_step_count, project_step_limit (10)}`.
+  - Readable with Project Registration READ, hub-scoped (404 outside).
+  - `steps` covers every live step in the project's row order.
+- `POST /projects/{id}/steps` (201) takes `ProjectStepCreate{name, code?, kind: design|lab|elapsed, insert_after_step_id, predecessor_ids?, successor_ids?, weeks=0, lab_hold_weeks?, chamber_ids?: uuid[]}`.
+  - Default predecessors: `[insert_after]`.
+  - Default successors: the steps that had `insert_after` as a predecessor.
+  - `code` defaults to the name, derived as in P64.
+- `PATCH /projects/{id}/steps/{step_id}` takes `ProjectStepUpdate` (any subset of the create fields except `insert_after_step_id`).
+- `DELETE /projects/{id}/steps/{step_id}`.
+- Write RBAC: Project Registration WRITE on the project (Admin, Super Admin, an in-scope Hub Planner, a project Admin grant). Others get 403/404; outside the hub scope, 404.
+
+**Write response** `ProjectStepWriteResponse{step: ProjectStepRead | null (null after DELETE), steps: ProjectStepsRead, warnings: ("will_be_passed"|"skipped_certification_off"|"moves_plan")[], recalc_status, schedule_run_id?}`.
+- It also carries the `X-Schedule-Recalc` headers. This is the ADR 0015 auto-recalc lifecycle with trigger_reason `project_step`.
+
+**ProjectStepRead** fields: `step_id, code, name, kind, sequence_order (the project's row order), is_project_step, predecessor_ids (the project's DAG, including PS successor edges), successor_ids, chamber_ids, weeks, lab_hold_weeks, status, step_excluded`.
+
+**Codes.**
+- 422:
+  - `PROJECT_STEP_LIMIT`: more than 10 live steps.
+  - `DUPLICATE_STEP_NAME`: the name clashes with a workflow step or one of the project's own steps, case-insensitively.
+  - `BAD_CODE`.
+  - `BAD_PREDECESSOR`: an unknown or repeated id, or a bad `insert_after_step_id`.
+  - `EMPTY_PREDECESSORS`.
+  - `SELF_REFERENCE`.
+  - `CYCLE`: a step that is both predecessor and successor, or any invalid DAG or order found by `scheduling.project_workflow`.
+  - `BAD_WEEKS`: outside 0..104.
+  - `LAB_HOLD_NOT_LAB`.
+  - `LAB_HOLD_RANGE`.
+  - `CHAMBERS_NOT_LAB`.
+  - `CHAMBER_NOT_IN_REGION`: also given for a repeated chamber.
+  - `PROJECT_STEP_NO_CHAMBER`: a lab step with weeks > 0 and room weeks ≠ 0 but no chamber.
+  - `PROJECT_STEP_HAS_PROGRESS`: a kind change on a step with progress.
+  - `PROJECT_STEP_HAS_HELPERS`: changing a design step that has helpers to another kind.
+- 404 `PROJECT_STEP_NOT_FOUND`: not a live project-only step of the project. A workflow step id also gives 404.
+
+**Warnings.**
+- `will_be_passed`: R63-1 on the live rows.
+- `skipped_certification_off`: a lab step with weeks, certification off, and no room weeks set.
+- `moves_plan`: weeks > 0 or a non-default precedence; on PATCH, also a precedence change.
+- An add of 0 weeks with the default precedence returns `[]`. I74 is proven: the plan is unchanged.
+
+**Writes.**
+- Locks: the workflow row FOR SHARE, then the project row FOR UPDATE.
+- Add: the template row is stored with `project_id`. The project row is placed at the after-row's seq + 1, and later rows shift +1. The id is taken from the sequence only after every check passes.
+- Remove (R69-9): other project-only steps' predecessors are bridged to the removed step's predecessors, and its id is dropped from their `successor_ids`. The project row is deleted (pins, timing and progress go with it), and so are the step's helpers. The id is removed from `chambers.allowed_stages` (a no-op by construction). The template gets `removed_at`; it is not deleted. Later rows shift −1.
+- Audit (entity Project, the project's hub):
+  - `project_step.add`: after `{step, insert_after_step_id}`.
+  - `project_step.update`: before/after `{step}`.
+  - `project_step.remove`: before `{step + progress}`, after `{removed, bridged_predecessors, helpers_removed}`.
+- A schedulable project gets `schedule_stale`.
+
+**Global side.**
+- Every global template reader filters `project_id IS NULL` (`models.workflow.GLOBAL_TEMPLATE`): reference `/workflow-step-templates`, Workflow Settings GET and the steps PUT set, the chamber `allowed_stages` validator (a PS id is unknown), template copy, workflow previews, effort, ask-agent, schedule-run snapshots, the workflow-add lock and `sync_project_steps`.
+- Project-scoped readers use `project_templates_filter(project_id)`: register steps and the workspace.
+- R64-4 amended: a workflow-wide add puts a project's copy after that project's own row of `insert_after`, for any project that has (or had) project-only steps; other projects are unchanged.
+- The steps PUT and the workflow-wide add re-check every PS project's DAG over the proposed workflow: 422 `CYCLE` "Project '<name>' has project-only steps that this change would break: …".
+- A project hub change that switches workflow while live PS steps exist gives 422 `PROJECT_STEPS_PRESENT`.
+- Engine input: `extra_steps` (live PS of the current workflow; `chamber_ids` for lab only); `step_order` only when extras exist; `lead_weeks` = `plan_weeks` (0 when excluded).
+- `is_project_step` is served on GanttStepRow (planned and unplaced), WorkspaceStage (with the project's row `sequence_order` and row order) and RegisterStepRead.
+- `xlsx_writer`: a PS step gets the neutral `ADDED_STEP_HEX` and its own id as label.
+- What-if schemas accept PS ids (`dc.STEP_ID_PATTERN`).
+
+**Frontend pending** (in `_PENDING_FRONTEND_FIELDS`):
+- for P68-T05: ProjectCreateRequest.step_helpers, ProjectRead.step_helpers/multi_resource, WorkspaceProject.step_helpers/multi_resource, ProjectFilterRow.multi_resource, PriorityBoardCard.multi_resource, GanttProjectRow.multi_resource, GanttStepRow.helpers;
+- for P69-T04: GanttStepRow.is_project_step, WorkspaceStage.is_project_step, RegisterStepRead.is_project_step.
+
+The new P69 schemas have no TS mirror yet.
+
+**Known gaps (not done).**
+- The gantt xlsx export has no helpers column yet (the helpers are on the Gantt JSON).
+- `step_predecessors_for_run` (the run snapshot) does not show PS successor edges; this approximation is accepted.
+- The What-if import's current-step cell parser (`register_export._STEP_LEAD`) does not read PS ids back.
+- Security should review the hub scoping of the new router: it reuses `_get_project_or_404` and `_authorize_registration_write`, the deactivation helper lock uses `projects_out_of_scope`, and chamber ids are checked against the project's lab region.
+
+**Tests.**
+- New `tests/test_p68_step_helpers_api.py` (22) and `tests/test_p69_project_steps_api.py` (28): 50 passed.
+- P64/P65/P66/P67/P68/P69 suites: 156 passed.
+- `test_openapi_frontend_contract.py`: 278 passed.
+- `test_migrations.py`: passed (table count fixed).
+- Full backend suite (non-scheduling): 3367 passed, 4 failed. Those 4 are now resolved:
+  - `test_p20::test_gantt_step_row_contract`: I added `helpers` / `is_project_step` to its set. It still fails only on `pin_lapsed` / `pin_clearable`, which also fail at HEAD and are already recorded in MEMORY.
+  - `test_p33_categories_table::test_builder_passes...`: added the P68/P69 default-field omission (step_helpers, extra_steps, step_order, keep_first).
+  - `test_p35_t05_register_popup::test_register_steps_read_shape...`: added `is_project_step`.
+  - `test_p46_super_admin_only::test_no_unguarded_delete_route_exists`: allow-listed `DELETE /projects/{project_id}/steps/{step_id}`.
+  - After the fixes, the p33/p35/p46 files pass (65).
+- **For security / the gate:** the P46 allow-list entry treats removing a project's own step as a project-details edit (Registration WRITE, as the brief's RBAC says), not an ADR 0058 Super-Admin-only destructive action. Please confirm.
+- Scheduling suite: 1159 passed.
+- ruff is clean on every touched file. The exception is `tests/test_openapi_frontend_contract.py:1245` E501, which was there before my changes.
+- mypy is clean on the new modules and on my changed lines. Errors that were already there remain in models/types.py, priorities.py, cp_sat stubs and celery.
+
+## 2026-12-18 — P68-T05 + P69-T04 (frontend-builder)
+
+**Task.** P68-T05: step helpers in the project Edit form, shown read-only in the Workspace, a "Multi-resource" badge, and helpers in the Gantt tooltip (ADR 0077). P69-T04: the project's own steps get add / edit / remove on the project page and a "This project only" mark everywhere (ADR 0078). Built to the contract in "P68-T04 + P69-T03 (backend-builder)" and the ruling in "P68-T02 (workflow-auditor)".
+
+**Built.**
+
+*TS mirrors.* All new fields are optional, because the backend gives them defaults and does not require them.
+- `ProjectRead.step_helpers` and `multi_resource`; `ProjectCreateRequest.step_helpers`.
+- `multi_resource` on `ProjectFilterRow`, `PriorityBoardCard` and `GanttProjectRow`.
+- `GanttStepRow.helpers` and `is_project_step`, plus the new `GanttStepHelper`.
+- `WorkspaceStage.is_project_step` and `RegisterStep.is_project_step`.
+- New modules:
+  - `lib/step-helpers.ts` holds `StepHelperRead` and `StepHelperWrite`.
+  - `lib/api/project-steps.ts` holds `ProjectStepRead`, `ProjectStepsRead`, `ProjectStepWriteResponse`, `ProjectStepCreateRequest` and `ProjectStepUpdateRequest`, with fetchers and hooks. The query key is `queryKeys.projectSteps`, which sits under `['projects','detail',id]`.
+
+*Contract test* (`backend/tests/test_openapi_frontend_contract.py`): the P68/P69 `_PENDING_FRONTEND_FIELDS` entries are removed. New CONTRACT_TABLE rows cover the new interfaces. `StepHelperDraft` is allow-listed as frontend-only.
+
+*Step helpers* (`registration/components/step-helpers-field.tsx`).
+- The field is in the Edit form only, because a new project has no steps yet.
+- Each row has:
+  - a design step, read from `GET /projects/{id}/steps`;
+  - an engineer, chosen from all active engineers (`hooks/use-all-engineers.ts`) minus the leader team;
+  - an amount;
+  - a Weeks/Days toggle.
+- The hint text is used verbatim.
+- The form sends the full list in canonical order, and only when it changed. `base.step_helpers` is the served list in the write shape, built by `withServedEditFields`. This goes through the same PATCH and 409 path as `leader_engineer_ids`, in both the Details panel and the registration drawer.
+- Each HELPER_* code and UNKNOWN_HELPER lands on the field with readable copy. An incomplete row blocks the save in the browser.
+- The 409 conflict dialog labels the field "Step helpers".
+- Helpers show read-only in Details (`details-step-helpers`) and under each Workspace stage (`stage-helpers-<id>`).
+
+*Multi-resource badge* (`components/shared/multi-resource-badge.tsx`).
+- Label "Multi-resource", tooltip "Scheduled first, like VIP". If the project does not count toward the year, the tooltip text changes.
+- It appears on the board card, the board list row (compact), the Projects register, Gantt rows, the Gantt details dialog and the Workspace header.
+- It reads the served `multi_resource` flag only.
+
+*Gantt.*
+- `helpersPhrase` gives text like "Helpers: Name N wk from Wxx…" in the step tooltip.
+- A project-only step shows a "This project only" line on its row and in its tooltip, uses the neutral fallback colour, and has its own "Own" legend group. The toolbar filter labels mark these steps too.
+- The URL step pattern is now `^((PDD|OEM)-[A-Z]|PS-[1-9][0-9]{0,6})$`.
+- `stepShortLabel` shows the whole `PS-n` id. Workspace stages and register step chips use it, and the chips also get a dashed border and "this project only" in their accessible name.
+- The What-if import never remaps PS ids.
+
+*Project-only steps* (`project-workspace/components/project-steps-section.tsx` + `project-step-dialog.tsx` + `lib/project-step-form.ts`).
+- A "Steps of this project" card lists the steps in served order, marks project-only ones, and shows the served count and limit.
+- Add, edit and remove are shown only to users with `canWrite && registration.write`. Everyone else gets a read-only list.
+- The dialog reuses Workflow Settings' `StepChecklist` and the default precedence helpers.
+- Default precedence is sent as `null`.
+- Changing precedence shows a warning.
+- A lab step needs a chamber when it has weeks and books a room. The dialog explains why, and offers only chambers in the project's lab region.
+- When editing:
+  - only changed fields are sent;
+  - kind is locked once progress is recorded;
+  - kind stays design while the step has helpers.
+- Remove asks for confirmation. It warns when progress or actuals are recorded (status ≠ Not Started, or the stage shows percent or actual weeks).
+- Served warnings and the recalc status are shown in plain English. A queued recalc is followed; a deferred one starts the follow-up watcher, as on other project saves.
+- Every error code has copy. PROJECT_STEPS_PRESENT is in both the shared map and the register ROW_ERROR_COPY.
+
+**Tests.**
+- New vitest files:
+  - `step-helpers-field.p68.test.tsx` (17)
+  - `details-panel.p68.test.tsx` (6)
+  - `multi-resource-badge.p68.test.tsx` (4)
+  - `gantt-p68-p69.test.tsx` (8)
+  - `project-steps-section.p69.test.tsx` (22)
+  - `step-chips.p69.test.tsx` (2)
+- They cover:
+  - helpers: add, remove, unit toggle, payload, base, each error code, and the 409 Keep mine path;
+  - the badge on every surface;
+  - the Gantt tooltip, project-only mark and legend;
+  - the PS URL filter;
+  - the step dialog: defaults, chamber requirement, warnings, recalc copy, errors, edit, remove, permissions;
+  - axe on the field, both dialogs and the section (0 serious or critical).
+- Full vitest: 336 files, 2818 passed, 1 failed. The failure is the known `app.test` "navigates to the Project Execution Timeline".
+- tsc (app) is clean and eslint `--quiet` reports 0 errors.
+- `pytest tests/test_openapi_frontend_contract.py --no-cov`: 286 passed.
+
+**Known gaps / notes.**
+- Engineer names in the 409 dialog for `step_helpers` come from cached engineer lists. Without a cache hit, the dialog shows the engineer id.
+- The Matrix has no step rows of its own. On that surface, the project-only mark is on the register step chips.
+- Nothing is committed.
+
+## [2026-12-19] P67–P69 gate — security-auditor: PASS
+
+**Scope (task P67-69-T05):** OWASP ASVS L2 review of the uncommitted tree on top of 6877227 (`git diff` + untracked): ADR 0076 (continuous rank), ADR 0077 (step helpers, multi-resource), ADR 0078 (project-only steps), migration p76a, and the matching frontend. **Read:** DOMAIN_RULES R67/R68/R69, I72–I74; ADR 0076/0077/0078; MEMORY P68-T02 ruling, P67-T02/T03, P68-T03+P69-T02, P68-T04+P69-T03, P68-T05+P69-T04; OQ #8; ADR 0058 D1.
+
+**Verified:**
+- Tests: test_p67_continuous_rank, test_p68_step_helpers_api, test_p69_project_steps_api, test_p46_super_admin_only, test_p66_leader_team: **133 passed**. test_audit_trigger: 4 passed (audit log stays append-only; the new code only INSERTs `AuditLogEntry` rows).
+- Negative probes (a temporary test file, deleted after the run; the results are below):
+  - **IDOR:** a PS id of project A used under project B: PATCH 404, DELETE 404, and it is absent from B's GET. A workflow step id (`PDD-A`) on DELETE gives 404, and so does an injection-shaped id. A helper that names another project's PS step gives 422 `HELPER_STEP_NOT_DESIGN`. A removed step gives DELETE 404 / PATCH 404 / helper 422. The template row keeps `removed_at` (soft) and `project_step.remove` is audited.
+  - **Scope/RBAC:** an out-of-scope Hub Planner gets 404 on GET/POST/PATCH/DELETE steps, `step_helpers` PATCH, band-rank preview with `to_overall_rank`, and GET project. Engineer gets 403/404 everywhere. Executive Viewer and Auditor get 403 everywhere. Nothing was written.
+  - **Mass assignment:** ProjectStepCreate with `project_id` / `id` / `removed_at` / `sequence_order` / `workflow_id` → 422. ProjectStepUpdate with `insert_after_step_id` / `project_id` → 422. A helper with an extra `added_week` key, a string amount, or a bad step-id pattern → 422. An amount of 10^30 → 422 `HELPER_AMOUNT_RANGE`. `to_overall_rank: "1"` → 422 (strict). An unknown chamber uuid → 422 `CHAMBER_NOT_IN_REGION`.
+  - **Cross-hub reads:** a Greece Hub Planner adds India engineer Ravi as a helper (200, allowed by R68-2). An India Hub Planner does not see the Greece project in `/projects`, gets 404 on its Workspace, and does not see it on the Gantt.
+- **Rank (ADR 0076):** the overall numbers and the `RANK_OUTSIDE_BAND` message reveal only full-band and per-hub counts. These are the same class as `band_size` (ADR 0050 L-1, accepted). The preview token binds `to_overall_rank` / `to_hub_overall_rank` and the resolved in-band rank, so a change in band size between preview and confirm gives 409.
+- **DELETE `/projects/{id}/steps/{step_id}` (P46 allow-list): confirmed safe.**
+  - It needs Registration WRITE (min grant `admin`) plus hub scope.
+  - The template row is soft-deleted (`removed_at`; the id is never reused). The project's step row is hard-deleted, but its progress, actuals and manual weeks are snapshotted in the `project_step.remove` audit row.
+  - Stored runs keep their rows (I14).
+  - It only affects that one project. This matches the owner's ADR 0078 decision ("whoever may edit the project"), so it is not an ADR 0058 D1 action.
+- **Locking:** in create/PATCH, the engineers are locked FOR SHARE in id order (helpers included, in the same call as the team) before the project row is locked FOR UPDATE. Deactivation locks the engineer row, then the led, team and helper projects FOR UPDATE. Both paths take engineer before project (R38-5), and both re-check scope (`projects_out_of_scope`) for the helper projects.
+- **Audit:** helper audit entries are `{step_id, engineer_id, amount, unit}`, with no names and no financial fields. `drop_engineer_helpers` uses the redacted `project_audit_state`. The project_step audit rows carry only the step fields.
+- **Migration p76a:** DDL only, with constant SQL (no UPDATE, DELETE or INSERT of business rows). The never-overwrite rule is respected. The downgrade refuses while project-only template rows exist.
+- **SQL:** there is no raw interpolation. `ruff --select S` reports S101 (assert) only. JSONB containment uses bound `literal(..., JSONB)`. The new code has no logger or print calls, so nothing logs a financial field.
+- **Frontend:** the changed and new files have no `dangerouslySetInnerHTML`, `innerHTML`, `eval` or storage of secrets. Errors are mapped to copy per code, else `apiErrorMessage`, and are rendered as React text.
+- **Unchanged:** no new dependency, Docker, proxy, TLS, CSP or header change. CSRF does not apply (bearer-token auth, as in earlier gates).
+- **GDPR / OQ #8:** a register addition for helper data was added to `docs/OPEN_QUESTIONS.md`, after the 2026-12-10 S65-1 note.
+
+**Findings: 0 Critical / 0 High / 0 Medium / 3 Low / 8 Info.**
+
+| ID | Severity | File:line | Finding | Fix |
+|---|---|---|---|---|
+| L-1 | Low | backend/schemas/gantt.py:41,45 | `GanttStepHelper` serves each helper's `fte` (part-time status, personal data) and `effort` to every Gantt reader of the project. This includes the Engineer role and readers whose hub differs from the helper's. The UI never uses either field (`helpersPhrase` reads name, weeks and from_week only). This goes against GDPR data minimisation (OQ #8). | Drop `fte` and `effort` from `GanttStepHelper`, or serve them only to Capacity readers. Recorded in the OQ #8 register. |
+| L-2 | Low | backend/alembic/versions/p76a_helpers_project_steps.py:176-209 | The downgrade guard checks only project-only template rows. It drops `project_step_helpers` and the run columns `helpers`, `helper_warnings` and `multi_resource` even when they hold data, so helper business rows are lost silently on a downgrade. | Extend the `DO $$` guard to raise while `project_step_helpers` has rows. |
+| L-3 | Low | backend/services/project_step_helpers.py:294-347, :485 | R68-2 lets a hub-scoped planner book an engineer from another hub as a helper (the owner allowed this), which consumes that hub's capacity. The `project.update` audit row carries only the project's `hub_id`, so the helper's home hub cannot see the booking in a hub-filtered audit view. | Not blocking. Either add the helper's hub to the audit `after_state`, or note it for the owner with OQ #132. |
+| I-1 | Info | backend/tests/test_p46_super_admin_only.py:253-256 | The DELETE allow-list is confirmed safe (see above). Registration WRITE also includes in-scope Hub Planner and Portfolio Manager. That is wider than the owner's literal "Admin + SA", but it matches the ADR's "whoever may edit the project" and project PATCH. | None. |
+| I-2 | Info | backend/services/priority_preview.py:900,904,906 | `assert` guards in `resolve_overall_rank`. If a project becomes unranked between `check_rankable` and `band_sizes`, this raises an AssertionError (500). Under `-O` it raises a TypeError instead. | Replace with a coded 422/409. |
+| I-3 | Info | backend/api/routers/engineers.py:595-611 | The led, team and helper project lock groups are each in id order, but not globally ordered. Two concurrent Super Admin deactivations could deadlock; Postgres aborts one, and data stays intact. | Optionally lock the union in a single id-ordered pass. |
+| I-4 | Info | backend/api/routers/projects.py:1328,1454 | `stored_helpers` (the audit `before`) is read before the project row `FOR UPDATE` when no `base` is sent. The write re-reads under the lock, so only the audit before-state can be stale under a concurrent PATCH. | Read `helpers_before` after the lock. |
+| I-5 | Info | backend/services/project_step_helpers.py:318-335 | The order of the errors reveals whether an engineer UUID exists or is active (`UNKNOWN_HELPER` vs `HELPER_INACTIVE`). This is the same as P66 I-1. | None. |
+| I-6 | Info | backend/api/routers/project_only_steps.py:47,90-97 | GET steps needs Registration READ, but a project-Admin grant holder without it receives the steps list in write responses. The list has no sensitive fields. | None. |
+| I-7 | Info | backend/api/routers/projects.py:386,393 | `project_read_for` strips `multi_resource` for non-Registration readers, then `with_multi_resource` puts it back. It is a non-sensitive bool. | None, or keep it consistent. |
+| I-8 | Info | ADR 0077 Consequences | No stored row is rewritten. Hosted plans still move on the next recalculation, because team ≥2 projects become multi-resource. This is a workflow and owner-notice item, not a security one. | The owner must be told before deploy (already in the ADR). |
+| I-9 | Info | tests | The IDOR, mass-assignment and cross-hub probes above are not in the suite. | Port them into test_p68 and test_p69. |
+
+**Gate:** **PASS.** There is no High or Critical finding. L-1 to L-3 are recommended remediations and do not block the gate. I wrote no feature code and committed nothing. The temporary probe file was deleted. I edited `docs/OPEN_QUESTIONS.md` (adding the OQ #8 register note) and this file.
+
+## [2026-12-19] P67–P69 gate — workflow-auditor: FAIL (one blocking defect, P67-69-R01)
+
+- **Scope:** the uncommitted tree on 6877227 (ADR 0076 / 0077 / 0078). **Read:** DOMAIN_RULES "Continuous rank", "Step helpers and multi-resource priority", "Project-only steps"; my ruling "[2026-12-18] P68-T02"; the build entries P67-T02, P67-T03, P68-T03+P69-T02, P68-T04+P69-T03 and P68-T05+P69-T04. I wrote no feature code and committed nothing. Coverage went to the scratchpad. The Render DB was not touched.
+- **Method:**
+  - A throwaway Postgres 17 (since stopped), migrated to head (p76a) and seeded with client_2026 (330 projects).
+  - The base tree 6877227 was extracted with `git archive`, with no worktree.
+  - Both trees built their own input from the same DB at CW 31.
+  - Engine checks are my own Fraction arithmetic from the rule text.
+  - One scratch pytest (in the scratchpad) uses the repo fixtures.
+- **Suites:**
+  - `pytest -c pytest-scheduling.ini`: **1159 passed**, coverage 95.85%. `test_golden_files.py` and `test_p9_golden.py` are untouched and pass.
+  - The P66/P67/P68/P69 API tests, plus p58, p11, the contract, migrations, p33 and p35: **470 passed**.
+- **I72: PASS.**
+  - Seeded DB: 221 ranked projects give `overall_rank` exactly 1..221. Each of the 6 hubs gives `hub_overall_rank` 1..N_hub. Every range contains its rank, and all 109 unranked projects serve six NULLs.
+  - The scheduling key is untouched: `band_rank` storage and order are unchanged. The overall write converts to the in-band position and goes through the ADR 0050 / 0068 move.
+  - The register export / re-import round trip is consistent (`test_p58…global_rank_is_the_input` and `test_p67_*` pass).
+- **Regression (I73(g) / I74(e)): PASS.**
+  - Seeded, with no team, helper or PS step: base and HEAD canonical **input, output and scheduling_order hashes are identical**. That is 149 scheduled projects and 134 within the year, with 0 invariant violations.
+  - **Seeded multi_resource = 0**, because client_2026 has no team. Hosted data with P66 teams will move (OQ #130.3).
+- **Differential with teams (R68-8 queue jump): explained.**
+  - Setup: I inserted 3 two-member teams (SC-65 P1 #26; Super 550 D P2 #5; Telemetry P2 #7).
+  - Base and HEAD inputs are canonically identical. The only order change: the 3 team projects move from positions 25 / 30 / 32 to 0 / 1 / 2, ahead of every P1, because key 2 comes before priority. **Every other project's relative order is identical.**
+  - 19 non-team outcomes changed. All 19 are led by a team member, so the changes come from contention.
+  - Within-year went 134 → 132: Super 550 D gained a place, and three P3 projects led by Lokesh lost one.
+  - **For the owner (OQ #130.3):** a P2 team project now schedules ahead of every P1.
+- **I73(a)–(f): PASS on seeded data, hand-derived.**
+  - Single leader F = 1, d = 4, with helpers 1.0 × n = 10 and 1.0 × n = 3: D = 2 (it would be 4 without help); B = 2 and 1; efforts 1.73913 and 0.521739 (d·c_i/C, C = 4.6).
+  - A second project, d = 4 with 1.0 × 520: D = 2, effort 2.0.
+  - Team F = 7/4, d = 1, with a helper: D = 1, effort 0.363636.
+  - An In Progress tail with r = 4 of d = 8 at t = 38 and three helpers: D = 2, B = 2 / 2 / 1, efforts 0.666667 / 1.333333 / 0.666667, and the row sums to 8.
+  - My own I1: of 71 shared engineer-weeks, 0 are unflagged and 0 involve a helper booking.
+  - `schedules_first` precedes non-first within keys 1 and 1a. Others' relative order is unchanged.
+  - `validate_invariants` (I8 included) = ().
+  - CP-SAT: `objective_weights` uses the `schedules_first` tier, and `_needs_greedy` takes helper and PS projects. The P66 team divergence is gone because team projects now come first in greedy too.
+  - What-if and plan import get `keep_first` through `WhatIfBaseline` → `strip_teams_and_helpers`.
+  - I30 / I37a / I51 heads read `ctx.schedules_first`. No key-2 reader is left on `is_vip`; plan_import's `_sort_key` call only orders file projects, which have `keep_first` False.
+- **I6 / I9 per-engineer readers: PASS.**
+  - Capacity utilisation, Planning resource load and engineer status use `engineer_effort_for_rows` → `split_weekly` → `scheduling.row_engineer_weeks`.
+  - Busy weeks, delivery tails, own-scope, check-ins and tracking use `row_engineer_spans` / `books_engineer_filter`, which include helpers.
+  - The Gantt tooltip reads the row's `helpers`. `multi_resource` is served from the run outcome.
+  - No reader re-derives a helper share.
+- **I74(a)–(e): PASS.**
+  - (a) A 0-week default-precedence PS step after PDD-A, on 3 seeded projects: every row has the same start, end, engineer, chamber, hold and passed flag. Later rows shift `sequence_order` +1. PS-1 is skipped at the predecessor's end, the completion week is unchanged, and the other 329 outcomes are identical.
+  - A 3-week PS design step books the leader and its successors wait. Invariants are clean.
+  - (b) `is_added_step_id` is True for PS ids, and every caller is split-only.
+  - (c) `table_lead_weeks` never reads the lead-time table for a PS id.
+  - (d) Removal restores the input; the output is identical.
+  - Invalid DAG: a per-project `data_error`, not a run-wide raise.
+  - Global readers filter on `GLOBAL_TEMPLATE`. R64-4 is amended: `insert_workflow_step_rows` places the copy after the project's own row. Precedence edits and global adds run `check_projects_dag`, giving 422 `CYCLE` (p69 API tests).
+- **Engine interpretations, adjudicated (all ACCEPTED):**
+  1. *Tail split on the remaining r*: required. Split on d, a 0.5-FTE helper in my tail case would take 0.67 per week, which is above its FTE (R68-9) and breaks I73(d).
+  2. *Usability re-checked at the walk's real earliest start*: this is what "earliest start" in R68-4 means. Advisory: an open-ended inactive range that starts after the earliest start can make a waiting step LEFT_OUT at the horizon. Live data cannot reach this: R68-11 removes the helper on deactivation, `HELPER_INACTIVE` is checked at write, and the What-if strips helpers. If it ever becomes reachable, re-evaluate U per candidate week.
+  3. *`multi_resource` on a data_error plan counts the team only*: a helper's usability needs a valid plan.
+  4. *A Blocked PS step holds its successors*: this is explicit in R69-6 (Engine).
+  5. *Unknown `chamber_ids` are ignored*: consistent with `allowed_stages`. The result is a visible LEFT_OUT `no_chamber`, never silent. Advisory: a chamber delete or region change should strip PS `chamber_ids`.
+  - Also accepted: `helper_is_leader` on a booked member; no warnings on Done or held rows; I74(a)/(d)/(e) as goldens.
+- **Backend gaps, ruled:**
+  - **Gantt xlsx with no helpers column: NON-BLOCKING.** The export carries no per-engineer load, so no number is wrong. Follow-up: add the column, with security's hub-scoping (OQ #8).
+  - **`step_predecessors_for_run` without PS successor edges: NON-BLOCKING, follow-up required.** It feeds `_weekly_effort`'s re-derived tail start. When an In Progress step's only later gate is an In Progress PS predecessor, that week spread misplaces effort. With helpers, the leader side can clip at 0, so the row total exceeds d. To reach it, two In Progress steps must be linked only by a PS successor edge. Fix: build a per-project predecessor map from `project_workflow`, or use the helpers' `from_week` as the tail start.
+  - **What-if import current-step parser and PS ids: BLOCKING (P67-69-R01).** See below.
+- **P67-69-R01 (blocking).** Scratch repro `scratchpad/wa/t/test_wa_ps_register_import.py`:
+  - Setup: Super Admin adds PS-1 (elapsed, 3 weeks) after PDD-A on Alpha Cooler, and PDD-A is Done, so PS-1 is the current step. The register download writes "PS-1 · Own review".
+  - Re-importing that **unchanged** file raises an unhandled `ValidationError` (HTTP 500) for the whole file, at `services/whatif_import.py:568` (`stage_step_id 'PDD-1'` fails `STEP_ID_PATTERN`).
+  - Cause, part 1: `register_export._STEP_LEAD` does not match `PS-n`. This breaks R69-2 ("every step-id pattern on the server accepts PS ids").
+  - Cause, part 2: the fallback `m.current_step_id` = "PS-1" is then remapped by `whatif_import_register` (`f"{wf}-{stage[-1]}"`) to "PDD-1".
+  - The same happens when the current-step column is absent.
+  - **Required fix:**
+    - (i) `parse_step` reads `PS-<n>` (R69-2 pattern).
+    - (ii) The workflow-mismatch remap never touches a PS id.
+    - (iii) A PS stage is kept only for a merge-mode plan project that has that live PS step, edited in place (`edits_in_place`). For a file or replacement row, which has no PS steps (R69-10), it gives a warning issue and the first workflow step (or the plan's first global current step), never an invalid id. `whatif_import.py:791` and `plan_import` stage validation must agree.
+    - (iv) Parse never 500s on a stage value.
+    - (v) Regression test: a register download with a PS current step re-imports with 200 and the row "unchanged".
+- **Other advisories (non-blocking):**
+  - `priority_preview._own` ignores helpers (`project_access` includes them). This is for security.
+  - `workspace.stage_overrun` measures a helper tail's planned span at leader speed, so the overrun can be understated.
+- **Verdict: FAIL.** Only P67-69-R01 blocks. A re-check needs the fix, its regression test, and the scheduling suite still at 1159 with goldens untouched.
+
+## 2026-12-19 — P67-69-R01 (backend-builder)
+
+- **Task:** the P67–P69 gate remediation (workflow-auditor FAIL, blocking) plus the non-blocking findings fixed now. Read first: DOMAIN_RULES R69-2 / R69-10 and the P68-T02 ruling text, the workflow-auditor FAIL and security-auditor PASS entries of 2026-12-19, the plan row. Nothing under `backend/scheduling/` was edited. Nothing committed.
+- **Blocking fix (What-if register re-import with a `PS-<n>` current step):**
+  - `services/register_export.py`: `_STEP_LEAD` / `parse_step` read `PS-<n>` (n 1..9999999, no leading zero), so every result matches `STEP_ID_PATTERN` (R69-2). `PS-0`, `PS-01`, 8 digits stay unreadable (STAGE_UNKNOWN as before).
+  - `services/whatif_import_register.py`: the workflow-mismatch remap (`f"{wf}-{stage[-1]}"`) never touches a PS id. A non-PS stage that is not a step of the row's workflow (e.g. a remapped letter the other workflow lacks) is now a `STAGE_UNKNOWN` warning + first step at parse, not a later 422.
+  - PS stage rule (`_project_step_stage`, decided after the row's kind and `in_place` are known): kept only when the matched plan project is in plan, same workflow, its served current step is that PS id, and the row keeps it in the run (merge "unchanged", or a changed row edited in place, same rule as `edits_in_place`); an info `STAGE_PROJECT_STEP` names what file-only mode would use. Any other simulated row (replacement / file row, R69-10): warning `STAGE_PROJECT_STEP` and the plan project's first workflow step not Done (`RegisterProject.global_step_id`, via `first_open_global_step`), or the workflow's first step (None). Not-scheduled rows: silent fallback.
+  - `services/whatif_import.py`: `to_engine_request` maps a PS stage on a row that becomes a file project (merge-kept rows simulated in `file_only` mode, or a client-sent PS stage) through `file_stage` (same fallback), then checks the stage is a step of the workflow, which agrees with `scheduling.plan_import` (`steps_by_id`, global steps only) → 422 `INVALID_IMPORT` otherwise, never 500. `parse_response` drops any stage outside `STEP_ID_PATTERN` with a coded `STAGE_UNKNOWN` warning, so the response model can never raise on a stage value.
+  - The capacity-plan parser (`plan_import_xlsx`) was already safe: its blank-stage fallback takes only `wf-` ids from `plan_current_steps` (global workflow walk).
+- **Non-blocking, fixed now:**
+  - `services/run_step_effort.py`: new `project_step_predecessors_for_run(db, run, project_ids)` = the run's predecessors + each project's PS `successor_ids` edges (R69-6, per project only). `_weekly_effort` uses it for the tail start. `step_predecessors_for_run` is unchanged (global map).
+  - Security L-1: `GanttStepHelper` serves only `engineer_id, name, from_week, weeks_booked` (`fte`, `effort` dropped; builder `served_step_helpers` updated). The frontend TS type `GanttStepHelper` (`frontend/src/surfaces/gantt/api/types.ts:135`) still declares `fte` and `effort` (required) and the fixture in `gantt-p68-p69.test.tsx` sets them; no frontend code reads them. Contract test: new `_PENDING_FRONTEND_REMOVALS` (tolerated "only in frontend" on exact rows) + `test_pending_frontend_removals_are_still_pending` (fails once the frontend drops them → remove the entries). Frontend follow-up for frontend-builder.
+  - Security L-2: p76a downgrade `DO $$` guard also raises while `project_step_helpers` has rows (DDL guard only; p76a is unreleased/uncommitted, no data path changed).
+  - Security I-2: `priority_preview.resolve_overall_rank` asserts replaced by a coded 409 `NOT_RANKABLE` (`_unranked_now`, same as `check_rankable`).
+- **Tests:** `tests/test_p69_r01_ps_register_import.py` (ported auditor repro + parse_step table; unchanged download re-imports 200 "unchanged" with the PS stage, merge + file_only simulate 200, file-only starts at PDD-B with PDD-A done; same with no Current step column; in-place priority edit keeps PS (info); replacement row (Gamma) with a PS stage → warning + valid step, simulate 200; client-sent PS stage on a new row → 200). `tests/test_p67_69_r01_followups.py` (tail held only by an In Progress PS predecessor: effort on CW+3..CW+5, row sums to d; per-project edges don't leak; Gantt helper fields; I-2 409 for both rank kinds; p76a downgrade refused with a helper row, then down/up after cleanup).
+- **Verified:** 21 API files (migrations, contract, p32 ×5, p33-t12, p40 backend, p50, p58 ×2, p62-r02, p66 ×2, p67 ×2, p67-p69 qa gate, p68, p69, the two new files): **620 passed, 1 xfailed**. `pytest -c pytest-scheduling.ini`: **1159 passed**, coverage 95.85%, `test_golden_files.py` / `test_p9_golden.py` untouched. ruff check clean on touched files (the two remaining E501 in `whatif_import.py:357` and the contract test are pre-existing); mypy reports no error in the touched modules.
+- **Open:** frontend mirror of L-1 (drop `fte` / `effort` from the TS `GanttStepHelper` and its test fixture, then delete the two `_PENDING_FRONTEND_REMOVALS` entries). Gate re-check by workflow-auditor.
+
+## 2026-12-19 — P67-69-R01 frontend follow-up (frontend-builder)
+
+- **Task:** frontend mirror of security L-1 (GDPR data minimisation, OQ #8). The backend `GanttStepHelper` serves only `engineer_id, name, from_week, weeks_booked`. Nothing committed.
+- **Changed:** `frontend/src/surfaces/gantt/api/types.ts`: `fte` and `effort` removed from `GanttStepHelper`. `frontend/src/surfaces/gantt/components/gantt-p68-p69.test.tsx`: helper fixture rows no longer set them. A grep confirmed nothing reads them; `helpersPhrase` (`lib/step-row-text.ts`) uses only `name`, `weeks_booked`, `from_week`.
+- **Contract test:** `backend/tests/test_openapi_frontend_contract.py`: the two `_PENDING_FRONTEND_REMOVALS` entries were deleted. The constant is kept as an empty dict with a history comment because the exact-mode drift check reads it, the same pattern as `_PENDING_FRONTEND_FIELDS`. `test_pending_frontend_removals_are_still_pending` is kept too; it is a no-op guard while the dict is empty.
+- **Verified:** `pytest tests/test_openapi_frontend_contract.py --no-cov`: 287 passed. `tsc -b --noEmit`: clean. `eslint .`: 0 errors, 21 warnings, all pre-existing and none in the touched files. `vitest run src/surfaces/gantt`: 25 files, 305 tests passed.
+- **Open:** none for L-1. Gate re-check by workflow-auditor is still pending, as the backend entry says.
+
+## [2026-12-19] P67-69-R01 re-check — workflow-auditor: PASS
+
+- **Scope:** R01 only, on the current uncommitted tree. Read "## 2026-12-19 — P67-69-R01 (backend-builder)". I wrote no feature code and committed nothing. Coverage went to the scratchpad.
+- **Auditor repro, unchanged:** `scratchpad/wa/t/test_wa_ps_register_import.py`. PS-1 (elapsed, 3 weeks) after PDD-A on Alpha Cooler, PDD-A Done, register download cell "PS-1 · Own review", re-import → **200** (was a 500 `ValidationError`, stage "PDD-1").
+- **Fix reviewed against R69-2 / R69-10:**
+  - `_STEP_LEAD` reads `PS-[1-9][0-9]{0,6}`.
+  - The workflow remap skips PS ids.
+  - `_project_step_stage` keeps a PS stage only for an in-plan, same-workflow project whose current step it is, on an "unchanged" or in-place row. Every other row gets a warning `STAGE_PROJECT_STEP` and the first open global step or None, never an invalid id.
+  - `whatif_import.file_stage` and the stage check agree with `plan_import` (global steps only).
+  - `parse_response` drops an off-pattern stage with `STAGE_UNKNOWN`, so it cannot raise.
+- **Tests:**
+  - `test_p69_r01_ps_register_import.py`, `test_p67_69_r01_followups.py`, p58 and p69 API: **66 passed**.
+  - `pytest -c pytest-scheduling.ini`: **1159 passed**, coverage 95.85%.
+  - `test_golden_files.py` / `test_p9_golden.py` are untouched (no git diff).
+- **Follow-ups (not re-audited in depth, non-blocking):**
+  - `project_step_predecessors_for_run` (the gap-2 fix) is covered by the builder's tail test.
+  - The frontend still has to drop `fte` / `effort` from `GanttStepHelper` (tracked by `_PENDING_FRONTEND_REMOVALS`).
+- **Verdict: PASS.** P67-69-R01 is resolved. The workflow-auditor leg of the P67–P69 gate is PASS.
+
+## [2026-12-19] P67–P69 gate — qa-inspector: FAIL (two defects, P67-69-R02 backend/frontend and P67-69-R03 frontend; everything else green)
+
+- **Scope:** the uncommitted tree on 6877227 (ADR 0076 / 0077 / 0078), including P67-69-R01 and its frontend follow-up, which landed during my runs. **Read:** DOMAIN_RULES R67 / R68 / R69 and I72–I74; the binding ruling "[2026-12-18] P68-T02 (workflow-auditor)"; the build entries P67-T02, P67-T03, P68-T03+P69-T02, P68-T04+P69-T03 and P68-T05+P69-T04; the 2026-12-19 security PASS, the workflow FAIL, R01 (backend and frontend) and the R01 re-check PASS.
+- **Tree stability:**
+  - Run 1 (backend started 00:38) is **discarded**: R01 edited `register_export`, `whatif_import(_register)`, `priority_preview`, `project_step_helpers`, `run_step_effort`, `schemas/gantt`, the p76a downgrade guard and the contract test during it.
+  - Run 2 started 01:08 on the R01 backend tree. Afterwards, the only files newer than its marker were the R01 frontend follow-up (`gantt/api/types.ts`, `gantt-p68-p69.test.tsx`, the contract test, all 01:09:37) and my own test files. Those three were re-run after the change (contract, plus vitest run 3).
+- **Backend full** (`pytest tests --ignore=tests/scheduling`, testcontainers PG 17, COVERAGE_FILE in the scratchpad), run 2: **3403 passed, 1 xfailed** (my R02 pin), **2 failed**:
+  - `test_p20_fte_followups::test_gantt_step_row_contract`: the known `pin_lapsed` / `pin_clearable` failure.
+  - `test_openapi_frontend_contract::test_pending_frontend_removals_are_still_pending`: a run artefact. Pytest had imported the old contract module before the R01 frontend follow-up removed the entries at 01:09:37. Re-run on the final tree: **287 passed**.
+- **Backend coverage 96.71%** (24752 statements, 814 missed; gate 70%). P67–P69 files:
+  - 100%: `api/routers/project_only_steps`, `schemas/project_only_steps`, `schemas/step_helpers`, `services/multi_resource`.
+  - 99%: `api/routers/gantt`. 98%: `schedule_persistence`.
+  - 96%: `api/routers/projects`, `priority_preview`, `whatif_import`. 95%: `services/project_only_steps`, `band_rank`.
+  - 93%: `project_step_helpers`. 91%: `run_step_effort`. 89%: `register_export`. 85%: `whatif_import_register`.
+  - `run_row_leaders` **74%**: the helper split `_split_with_helpers` (lines 209–241) was never reached by any backend test. Gap test added (below); it now covers that block except the 237–238 exception branch.
+- **Scheduling** (`pytest -c pytest-scheduling.ini`, run 2, identical to run 1): **1159 passed**, coverage **95.85%** (gate 85%):
+  - `step_helpers` 98, `project_steps` 97, `types` 100, `cp_sat` 98, `workflow` 98, `greedy` 96, `invariants` 94, `leaders` 94, `whatif` 94.
+  - All nine ruling goldens are present (test_p68 goldens 1–4 and 9, test_p69 goldens 5–8).
+- **Golden files:** `test_golden_files.py`, `test_p9_golden.py`, `_fixtures.py` and `_whatif_fixtures.py` have **no diff vs HEAD** and pass.
+  - The only re-baseline is `test_p66_leader_team::test_golden_team_waits_for_a_member_held_by_a_higher_priority_project`. It carries the ADR 0077 note and the order diff ("hi, team, lo" → "team, hi, lo", with cells).
+  - The other edited scheduling tests (p33_gaps, p36, p37, p40) only extend default-omission or field-order lists; no digest changed.
+- **Migration p76a:** `alembic heads` gives a single head, `p76a_helpers_project_steps` (down_revision p75a).
+  - The upgrade is DDL only: no INSERT, UPDATE or DELETE.
+  - The builders' up/down/up runs on an empty DB.
+  - **Added:** a populated-DB test. A hub, 2 engineers, a project with a 2-member team, a workflow, templates and project rows are seeded at p75a. Every table's row count plus an md5 over the pre-p76a columns is **identical after upgrade, after down, and after up**. Old rows have the new columns NULL.
+  - The downgrade **refuses** while a PS template exists, and also while a helper row exists (security L-2, as amended by R01). The DB stays at p76a, unchanged.
+- **Contract:** `test_openapi_frontend_contract.py` gives **287 passed** on the final tree.
+  - `_PENDING_FRONTEND_FIELDS` holds only the two P66 leftovers (`PriorityMatrixRow.leaders`, `GanttProjectRow.leaders`). `_PENDING_FRONTEND_REMOVALS` is empty.
+  - Exact rows exist for StepHelperRead / Write, GanttStepHelper, and ProjectStepRead / StepsRead / WriteResponse / Create / Update. The overall-rank placements are subset rows.
+- **End-to-end probes (manual read of both sides):**
+  - **Rank:** `{to_overall_rank}` / `{to_hub_overall_rank}` are strict ints on `BandRankPreviewRequest`. Sending more than one rank field gives 422 `RANK_AND_HUB_RANK`; with an anchor, 422 `ANCHOR_AND_RANK`. `RANK_OUTSIDE_BAND` detail-first copy is used on the frontend. OK.
+  - **`step_helpers` with base:** the write and read shapes match. `base.step_helpers` is the served list in write shape. The server normalises and sorts both sides (`normalise_base`) and compares them, order-insensitive. OK.
+  - **Error codes:** errors use the top-level `code` envelope. **All 27 new codes have copy** in `error-messages.ts` or the step-form copy (`NULL_NOT_ALLOWED` is never sent by the form).
+  - **`/projects/{id}/steps` CRUD:** the shapes match exactly. **Two defects** follow.
+- **FAIL — P67-69-R02: a PS-step predecessor edit can be a silent no-op** (backend-builder; a frontend alternative is below).
+  - **Cause:**
+    - `step_read` serves `predecessor_ids` from the project DAG (`backend/services/project_only_steps.py:298`, via `project_predecessors()` at `:177`). That list includes edges stored on *another* PS step's `successor_ids`.
+    - The dialog edits that served list and sends it (`frontend/src/surfaces/project-workspace/lib/project-step-form.ts:221`).
+    - `update_project_step` (`:702-706`) stores only the step's own `predecessor_ids`, so a derived edge can never be removed.
+  - **Repro:**
+    1. Add "First own" after PDD-C (default precedence) → PS-a.
+    2. Add "Second own" after PDD-C (default). Its default successors include PS-a.
+    3. PS-a now reads predecessors `[PDD-C, PS-b]`.
+    4. `PATCH /projects/{id}/steps/PS-a {"predecessor_ids": ["PDD-C"]}` returns **200, with no warning**. GET still gives `[PDD-C, PS-b]`.
+  - **Fix (preferred, server):** when `predecessor_ids` is sent, treat it as the step's DAG predecessor set. For each own step q with `step_id ∈ q.successor_ids` and q not in the sent list, drop `step_id` from q's `successor_ids` in the same transaction. Do this after the DAG check, record it in the audit, and add a `moves_plan` warning. Store the rest as own predecessors.
+  - **Alternative (frontend):** serve the derived predecessors separately and show them locked ("set on PS-b"), never sent.
+  - Pinned by `backend/tests/test_p67_p69_qa_gate.py::test_ps_predecessor_edit_reads_back_what_was_sent` (strict xfail; remove the mark when fixed).
+- **FAIL — P67-69-R03: Engineer and Executive Viewer get a false error on every Workspace visit** (frontend-builder).
+  - **Cause:**
+    - `ProjectStepsSection` is mounted for every Workspace reader (`frontend/src/surfaces/project-workspace/ProjectWorkspacePage.tsx:120`) and always calls `useProjectSteps` (`project-steps-section.tsx:63`).
+    - `GET /projects/{id}/steps` needs Project Registration READ (`backend/api/routers/project_only_steps.py:48`).
+    - Engineer and Executive Viewer have Workspace READ but no Registration READ (`backend/core/rbac.py`), so they get 403.
+    - The section then renders `role="alert"` "Your role cannot make this change." (`project-steps-section.tsx:178`), although they changed nothing.
+    - The builders' "read-only viewer" test mocked a 200, which these roles never get. Backend confirmed in my test: Executive Viewer GET is 403.
+  - **Fix:**
+    - Either render the section, or enable the query, only when `usePermission('project_registration').read` holds. The served `WorkspaceStage.is_project_step` already marks PS steps for everyone else.
+    - Or let the backend GET accept Project Workspace READ (hub-scoped; no sensitive field). That second option is a security-auditor call.
+  - Pinned by `project-steps-section.p67-69-gate.test.tsx` "P67-69-R03" (`it.fails`; remove `.fails` when fixed).
+- **Frontend:**
+  - `npx tsc -b`: clean. `eslint .`: 0 errors, 21 pre-existing warnings.
+  - **Vitest run 3** (idle machine, final tree, 338 files): **2830 passed, 1 failed, 1 expected-fail** (R03). The failure is the known `app.test` "navigates to the Project Execution Timeline".
+  - Runs 1 and 2 ran beside the backend suite. They also timed out the 3 `ProjectWorkspacePage.edit-conflict` cases (about 10 s) and 1 WorkflowSettingsPage case. All 24 pass alone (2–3.5 s each) and in run 3, so these were load timeouts, not defects.
+  - **Coverage:** lines 91.25%, statements 89.16%, branches 81.2%, functions 89.09% (gate 70%).
+  - **P67–P69 files (lines / branches):**
+    - 100 / 100: `multi-resource-badge`.
+    - 100 lines: `lib/step-helpers` (95.8), `lib/api/project-steps` (92.9), `lib/hub-rank` (92.1), `priority-move.ts` (93.1), `project-step-form` (77.3), `use-all-engineers` (83.3).
+    - `band-rank-request` **100 / 84.6** (it was 66.7 lines before my test).
+    - `step-helpers-field` 97.0 / 79.2; `project-form` 98.2 / 94.5; `details-panel` 97.0 / 76.1.
+    - `project-steps-section` 91.3 / 79.2; `project-step-dialog` 86.4 / 79.2; `lib/project-steps` 87.5 / 75.
+    - `step-chips` 100 / 97.0; `projects-table` 87.5 / 88.7; `board-card` 94.1 / 98.4.
+- **Axe at all impacts** (`color-contrast` and `region` off, as in `@/test/axe`; the builders had filtered to serious / critical): **0 violations (critical 0 / serious 0 / moderate 0 / minor 0)** on:
+  - the continuous rank field: editable without a hub filter, editable with a hub filter, and read-only;
+  - the Multi-resource badge: full, compact and not-counting variants;
+  - the Step helpers field: empty; served rows including a PS step; the blank-row incomplete error; a server 422;
+  - the "Steps of this project" section: editor and read-only;
+  - the add dialog: default, and a lab step held back for a chamber with the error shown; a server error alert;
+  - the edit dialog (kind locked by progress) and the remove confirm.
+- **Tests added** (no feature code):
+  - `backend/tests/test_p67_p69_qa_gate.py`: 3 pass, 1 strict xfail (R02). It covers:
+    - a PS design step taking a days-helper through the project PATCH;
+    - a PS lab step giving 422 `HELPER_STEP_NOT_DESIGN`;
+    - removing the PS step deleting its helper and listing it in `helpers_removed`, after which the removed id is refused for helpers;
+    - GET steps: an out-of-scope Hub Planner gets 404, and the Executive Viewer gets 403 on both read and add;
+    - the populated-DB p76a additive, down/up and refusal test above;
+    - the R02 pin.
+  - `backend/tests/test_p68_qa_gate_row_split.py` (5 pass): `split_weekly` / `row_engineer_spans` with helpers, on the auditor's hand case (d 4, F 1, helpers 10 days and 3 days, D 2: helpers 1.739130 and 0.521739, leader the rest ≥ 0, the row sums to 4, no week above FTE). Also a team plus a helper (fte/F 2:1, fixed 1/k), malformed entries skipped, and pre-P68 rows unchanged. It was written after run 2; it ran green on its own.
+  - `frontend/src/surfaces/p67-p69-gate-axe.test.tsx` (8 pass): the all-impact axe above, plus the R67-6 `kind: 'global'` branch sending `{to_overall_rank}` and refusing unchanged / 0 / non-integer.
+  - `frontend/src/surfaces/project-workspace/components/project-steps-section.p67-69-gate.test.tsx` (4 pass, 1 expected-fail for R03). I checked that the expected-fail fails on the alert itself and not on timing.
+  - ruff check and ruff format are clean on both backend files. eslint and tsc are clean on both frontend files.
+- **Hygiene:**
+  - Every pytest run used COVERAGE_FILE in the scratchpad or `--no-cov`, and vitest coverage went to the scratchpad.
+  - The tracked `backend/.coverage` was rewritten at 01:05:00 by another agent's run during the R01 re-check, not by me. The orchestrator should restore it before committing.
+  - No stash, reset or checkout, no index change, no commit.
+- **Verdict:** P67-69-T05 qa leg **FAIL**. Two defects: **P67-69-R02** (backend `services/project_only_steps.py`) and **P67-69-R03** (frontend `ProjectWorkspacePage` / `project-steps-section`). Everything else is green: suites, coverage gates, goldens, migration, contract and axe. A re-check needs both pins flipped (remove the xfail mark and `.fails`) and green, with scheduling still at 1159 and the goldens untouched. IMPLEMENTATION_PLAN rows are left to the orchestrator.
+
+## 2026-12-19 — P67-69-R03 (frontend-builder)
+
+- **Task:** the qa-inspector gate FAIL P67-69-R03 (MEMORY "[2026-12-19] P67–P69 gate — qa-inspector: FAIL"). Engineer and Executive Viewer have Project Workspace READ but no Project Registration READ. They got a 403 from `GET /projects/{id}/steps` and the false alert "Your role cannot make this change." on every Workspace visit.
+- **Fix:** frontend only. Nothing in `backend/` changed, and the backend GET still needs Registration READ.
+  - `frontend/src/surfaces/project-workspace/components/project-steps-section.tsx`: the exported `ProjectStepsSection` reads `usePermission('project_registration').read` and returns `null` without it. The query, chambers read, dialogs and card live in an inner `ProjectStepsSectionBody`, so without the permission nothing mounts: no request, no alert, no empty card.
+  - `ProjectWorkspacePage.tsx`: also mounts the section only when `reg.read`, as a second guard.
+  - The edit controls keep their gate: `canEdit = canWrite && reg.write`.
+  - Readers without the permission still see project-only steps marked in the stage list, from the served `WorkspaceStage.is_project_step` (`stage-row.tsx`, `stage-project-only-{id}`).
+- **Tests:**
+  - `project-steps-section.p67-69-gate.test.tsx`: the R03 pin is now a normal `it`. It seeds the Executive Viewer session; before, it ran under the default Super Admin.
+  - Added for Engineer and Executive Viewer: the section makes no `/steps` GET and no `/chambers` GET, shows no alert and renders an empty container. On the full Workspace page there is no steps GET and no section, `stage-project-only-PS-7` still shows "This project only", and there is no role-message text.
+  - Added: Registration READ without WRITE gets the list once, read-only (no add, edit or remove), with no chamber read.
+  - I checked that all 5 new or flipped R03 tests fail with the guard disabled and pass with it.
+  - `project-steps-section.p69.test.tsx`: the builders' "read-only viewer" test now seeds a Registration READ-only session (`permissionsFrom({project_workspace:'r', project_registration:'r'})`), the only kind of viewer that really gets the 200 it mocks.
+- **Verify:**
+  - `npx tsc -b`: clean. `eslint .`: 0 errors, the 21 pre-existing warnings.
+  - vitest `src/surfaces/project-workspace`: 16 files, 138 passed.
+  - Full vitest: 338 files, **2836 passed, 1 failed**. The failure is the known `app.test` "navigates to the Project Execution Timeline". There is no expected-fail left.
+- **Plan:** P67-69-R03 is set to DONE. Nothing was committed and nothing in `backend/` was touched.
+
+## 2026-12-19 — P67-69-R02 (backend-builder)
+
+- **Task:** the qa-inspector gate FAIL P67-69-R02 (MEMORY "[2026-12-19] P67–P69 gate — qa-inspector: FAIL"): a PATCH of a project-only step's `predecessor_ids` was a silent no-op for an edge stored on another PS step's `successor_ids`. Read first: DOMAIN_RULES R69-6 / R69-8 / R69-9 and the P68-T02 ruling text. Nothing under `backend/scheduling/` or `frontend/` was edited. Nothing committed.
+- **Rule implemented (R69-6 / R69-8):** a sent `predecessor_ids` is the step's FULL R69-6 predecessor set, and a sent `successor_ids` its FULL successor set, wherever each edge is stored. `services/project_only_steps.py`:
+  - `ProjectGraph.project_successors(step_id)`: the step's own `successor_ids`, then every other PS step whose own `predecessor_ids` name it (row order). **`ProjectStepRead.successor_ids` is now served from this** (it was the own list only: the successor side had the same asymmetry, edges stored as another PS step's predecessor were invisible and unremovable). Shape unchanged; the contract test passes.
+  - `_edge_plan(...)` (called by `update_project_step` before the DAG check):
+    - predecessors sent: every other PS step p with this step in `p.successor_ids` and p not sent loses it;
+    - successors sent: every other PS step q naming this step in `q.predecessor_ids` and q not sent loses it. If q would keep no own predecessor, it stores the PS steps that still list it as a successor (same DAG; the engine needs a non-empty own list, `scheduling/project_steps.py:133`); with none, 422 `EMPTY_PREDECESSORS` naming q, nothing written;
+    - the edited step stores the sent lists minus edges still expressed on another step (a predecessor list that would end up empty keeps the full sent list); an unsent list keeps its stored value as before.
+  - The checks (empty / refs / self / both / `_check_dag` via the engine's `project_workflow`) run over the full sets and the modified other steps; only then are the other steps' lists written (same transaction, `updated_at` set).
+  - Audit `project_step.update`: `before_state.other_steps` / `after_state.other_steps` = `{step_id: {predecessor_ids, successor_ids}}` of the other PS steps whose stored lists changed (`{}` when none). `moves_plan` is warned whenever another step changed or the served lists changed.
+- **R69-9 removal bridging kept correct with the leaner storage:** the removed step's bridge set is now its R69-6 predecessors (`project_predecessors()`, own list plus PS steps listing it as a successor), and a PS step in the removed step's `successor_ids` is bridged too (before, it silently lost the transitive order). The `bridged_predecessors` audit includes it.
+- **Tests:** strict xfail removed from `tests/test_p67_p69_qa_gate.py::test_ps_predecessor_edit_reads_back_what_was_sent` (passes). New `backend/tests/test_p69_r02_precedence_full_set.py` (7): the repro + audit content (other_steps before/after, step before/after, `moves_plan`); re-sending the served set stores nothing twice; successor symmetry (drop an edge stored as the other step's predecessor); the EMPTY_PREDECESSORS refusal (nothing written, no audit); a cycle through the other step (c→b→a→c, 422 `CYCLE`, stored lists and GET unchanged, no audit); the third-step fallback; removal bridging through edges stored on either side.
+- **Runs:** `test_p69_project_steps_api`, `test_p69_r01_ps_register_import`, `test_p69_r02_precedence_full_set`, `test_p67_p69_qa_gate`, `test_openapi_frontend_contract`: **341 passed** (+1 test added afterwards, the three P69 API/gate/R02 files re-run: 39 passed). `services/project_only_steps.py` 96% on those three files. `pytest -c pytest-scheduling.ini`: **1159 passed**; golden files no diff vs HEAD. ruff check clean on the touched files; ruff format clean on the new test (the service file's pre-existing unformatted lines were left alone; my lines conform); mypy clean on `services/project_only_steps.py` (test files follow the untyped-test convention). Coverage went to the scratchpad (`COVERAGE_FILE=.../scratchpad/.cov-r02*`); the tracked `backend/.coverage` was already modified before this task and was not written by it.
+- **Frontend note (no change needed):** the dialog sends back the served lists; both are now full sets, so an unticked edge is removed whichever step stores it.
+
+## [2026-12-19] P67-69-R02/R03 re-check — qa-inspector: PASS
+
+- **Scope:** only R02 and R03, on the current tree. **Read:** "2026-12-19 — P67-69-R02 (backend-builder)" and "2026-12-19 — P67-69-R03 (frontend-builder)". I wrote no feature code and committed nothing. Coverage went to the scratchpad only.
+- **Pins flipped (my stated criteria):** both pins now pass as plain tests.
+  - R02: the strict xfail is gone, and `test_p67_p69_qa_gate.py::test_ps_predecessor_edit_reads_back_what_was_sent` passes.
+  - R03: the `it.fails` is now a plain `it` in `project-steps-section.p67-69-gate.test.tsx`, and it passes.
+- **R02 probes (my own, added to `backend/tests/test_p67_p69_qa_gate.py`; the file now has 6 tests, all passing):**
+  - A cycle (PS-b given PS-a as a predecessor, while PS-a already waits for PS-b) gives 422 `CYCLE`. An empty `predecessor_ids` gives 422 `EMPTY_PREDECESSORS`. In both cases a GET of every step is identical before and after.
+  - Successor side: removing PS-a from PS-b's `successor_ids` returns 200 with `moves_plan`. The edge is gone from both sides.
+  - Bridging: after re-linking, `DELETE` of PS-b bridges PS-a to `[PDD-C]`. No PS-b id is left on any step.
+- **Backend:**
+  - P69 API, R01, R02 (`test_p69_r02_precedence_full_set`), qa gate and the OpenAPI contract: **342 passed**.
+  - `services/project_only_steps.py` coverage 96%. The router and schemas are at 100%.
+- **Scheduling** (`pytest -c pytest-scheduling.ini`): **1159 passed**, coverage 95.85%.
+- **Goldens:** `test_golden_files.py`, `test_p9_golden.py`, `_fixtures.py` and `_whatif_fixtures.py` have no diff vs HEAD.
+- **Frontend:** `vitest run src/surfaces/project-workspace`: **16 files, 138 passed**. `tsc -b` is clean.
+- **Verdict:** **PASS.** P67-69-R02 and P67-69-R03 are resolved. With this, the qa-inspector leg of the P67–P69 gate is PASS. IMPLEMENTATION_PLAN rows are left to the orchestrator.
+
+## [2026-12-19] P67–P69 gate — combined result: PASS
+
+Scope: ADR 0076 (continuous rank), ADR 0077 (step helpers, multi-resource schedules first), ADR 0078 (project-only steps), ruling P68-T02. Uncommitted tree on 6877227.
+
+- **qa-inspector: PASS (after R02/R03).** First verdict FAIL: P67-69-R02 (a PS step's predecessor edit silently kept links stored on another PS step) and P67-69-R03 (Engineer / Executive Viewer saw a false 403 alert on the Workspace steps section). Both fixed and re-checked ("P67-69-R02/R03 re-check — qa-inspector: PASS").
+  - Backend full suite 3403 passed. The only failure is the known `test_p20_fte_followups::test_gantt_step_row_contract`.
+  - Coverage: backend 96.71%; scheduling 1159 passed, 95.85%.
+  - Goldens: unchanged. One P66 test re-baselined, with an ADR 0077 note.
+  - Migration p76a: schema-only. The populated-DB md5 is identical across up/down/up, and the downgrade guard refuses while project steps or helpers exist.
+  - Contract test: 287.
+  - Frontend: vitest 2836 passed; the only failure is the known app.test. tsc clean, eslint 0 errors, coverage lines 91.25%. Axe found 0 violations at every impact level.
+- **workflow-auditor: PASS (after R01).** First verdict FAIL: P67-69-R01, a What-if register re-import gave a 500 when a project's current step was a project step (`PS-n`). Fixed and re-checked.
+  - The invariants I72, I73 and I74 were re-derived on the seeded client_2026 DB. 221 ranked projects run 1..221, and each hub runs 1..N.
+  - Base vs HEAD with no team, helper or project step: byte-identical.
+  - With three injected 2-member teams, the only order change is the R68-8 queue jump: the team projects move ahead of every P1, 19 shared-engineer outcomes move, and within-year goes from 134 to 132. The seeded DB has 0 multi-resource projects.
+  - All five engine interpretations were accepted.
+  - Open gaps:
+    - The Gantt xlsx export has no helpers column (follow-up).
+    - The PS-edge predecessor map for run effort was fixed in R01.
+- **security-auditor: PASS.** No Critical, High or Medium findings.
+  - L-1 (Gantt helper `fte`/`effort`): fixed in R01 and the frontend follow-up.
+  - L-2 (downgrade guard for helper rows): fixed in R01.
+  - L-3 (a cross-hub helper's audit row carries only the project's hub): open, and listed for the owner with OQ #130.2.
+  - I-2 (asserts in the rank path): fixed in R01.
+  - The OQ #8 register note was added for helper data.
+- **Follow-ups (not blocking):**
+  - helpers column in the Gantt xlsx export;
+  - re-evaluate helper usability per candidate week if live data can ever reach that path;
+  - strip a deleted chamber's id from PS `chamber_ids`;
+  - `priority_preview._own` excludes helper bookings;
+  - `stage_overrun` measures a helper tail at leader speed;
+  - security I-3 / I-4 (deactivation lock order, audit "before" read pre-lock);
+  - port the security probes into the suite (I-9).
+- **Before deploy:**
+  - tell the owner that existing leader-team projects will jump the queue on the next recalc (OQ #130.3);
+  - p76a is schema-only, so the never-overwrite-hosted-data rule holds;
+  - `backend/.coverage` was already modified before this phase and should not be committed.

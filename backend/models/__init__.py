@@ -31,6 +31,7 @@ from models.priority import (
 from models.project import Project
 from models.project_access import ProjectAccessGrant
 from models.project_leader import ProjectLeader
+from models.project_step_helper import ProjectStepHelper
 from models.scenario import ScenarioApplyChange, ScenarioApplyRun
 from models.schedule import ScheduleRun, ScheduleRunProjectOutcome, ScheduleRunProjectStep
 from models.scheduling_settings import SchedulingSettings
@@ -57,6 +58,7 @@ __all__ = [
     "EngineerInactivePeriod",
     "ProjectLeaderHistory",
     "ProjectLeader",
+    "ProjectStepHelper",
     "Chamber",
     "CurrencyRate",
     "Workflow",

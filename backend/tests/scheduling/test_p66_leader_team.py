@@ -172,24 +172,34 @@ def test_golden_team_of_three_at_full_time_is_three_times_faster() -> None:
 
 
 def test_golden_team_waits_for_a_member_held_by_a_higher_priority_project() -> None:
-    """`hi` (P1, single eng-c) books eng-c 31..39. The P2 team (a, c, d)
-    needs every member free for the whole span, so it waits for eng-c:
-    A 40..41, B 42 — although eng-a and eng-d are idle until then. The P3
-    single-leader `lo` (eng-d) uses eng-d's idle weeks 31..39, before the
-    team's 40..42.
+    """RE-BASELINED 2026-12-18 for ADR 0077 (R68-8 as ruled at P68-T02:
+    scheduling key 2 is `schedules_first = is_vip OR multi_resource OR
+    keep_first`). The P2 team (a, c, d) books 3 members, so it is
+    multi-resource and now schedules first, ahead of the non-VIP P1 `hi`.
 
-    Greedy only: CP-SAT walks a team project before its model (the
-    documented `_needs_greedy` fallback, carried forward from ADR 0074), so
-    there the P2 team takes 31..33 and the P1 `hi` waits for it — see
-    `test_cp_sat_fallback_lets_a_team_go_before_a_higher_priority_project`."""
+    Order diff (`scheduling_order`):
+      before (P66): ("hi", "team", "lo")
+      after (P68):  ("team", "hi", "lo")
 
-    by = _greedy(_waiting_si())
-    assert _cells(by["hi"]) == {"PDD-A": (31, 36, "eng-c", None), "PDD-B": (37, 39, "eng-c", None)}
+    Cells diff:
+      team: A 40..41, B 42  ->  A 31..32, B 33   (F = 3: ceil(6/3) = 2, ceil(3/3) = 1)
+      hi:   A 31..36, B 37..39  ->  A 34..39, B 40..42   (waits for eng-c)
+      lo:   A 31..36, B 37..39  ->  A 34..39, B 40..42   (waits for eng-d)
+
+    Greedy now gives the same rows as CP-SAT's documented `_needs_greedy` walk
+    (`test_cp_sat_fallback_lets_a_team_go_before_a_higher_priority_project`):
+    the P65 limitation no longer differs from the live solver for this fixture."""
+
+    si = _waiting_si()
+    by = _greedy(si)
+    assert run_greedy_sgs(si).scheduling_order == ("team", "hi", "lo")
+    assert by["team"].multi_resource and not by["hi"].multi_resource
     assert _cells(by["team"]) == {
-        "PDD-A": (40, 41, "eng-a", TEAM_ACD),
-        "PDD-B": (42, 42, "eng-a", TEAM_ACD),
+        "PDD-A": (31, 32, "eng-a", TEAM_ACD),
+        "PDD-B": (33, 33, "eng-a", TEAM_ACD),
     }
-    assert _cells(by["lo"]) == {"PDD-A": (31, 36, "eng-d", None), "PDD-B": (37, 39, "eng-d", None)}
+    assert _cells(by["hi"]) == {"PDD-A": (34, 39, "eng-c", None), "PDD-B": (40, 42, "eng-c", None)}
+    assert _cells(by["lo"]) == {"PDD-A": (34, 39, "eng-d", None), "PDD-B": (40, 42, "eng-d", None)}
 
 
 def _waiting_si() -> ScheduleInput:
@@ -494,8 +504,9 @@ def test_cp_sat_fallback_lets_a_team_go_before_a_higher_priority_project() -> No
     forward by ADR 0075: fix before any CP-SAT run is activated, OQ #10). A
     team project is walked with the greedy code before the model, so in
     CP-SAT the P2 team books its members first (31..33) and the modelled P1
-    `hi` / P3 `lo` start after it (34..42). Greedy (the live solver) gives
-    the priority order. Both outputs satisfy every invariant."""
+    `hi` / P3 `lo` start after it (34..42). Since ADR 0077 (R68-8, key 2) the
+    team is multi-resource and greedy schedules it first too, so for this
+    fixture the two solvers agree. Both outputs satisfy every invariant."""
 
     si = _waiting_si()
     out, _info = run_cp_sat(si, deterministic_time=5.0, earliness_deterministic_time=2.0)

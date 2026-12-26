@@ -23,6 +23,17 @@ describe('apiErrorMessage — codes, not detail text', () => {
     expect(apiErrorMessage(new ApiError(503, 'x', 'raw', 'PREVIEW_TIMEOUT'), 'f')).toMatch(/took too long/);
     expect(apiErrorMessage(new ApiError(503, 'x', 'raw', 'SOLVER_UNAVAILABLE'), 'f')).toMatch(/scheduler is unavailable/);
   });
+  it('P67 (ADR 0076): RANK_OUTSIDE_BAND prefers the server detail (it names the range), else readable copy', () => {
+    expect(
+      apiErrorMessage(new ApiError(422, 'x', 'That rank is outside P2. P2 ranks are 33–60.', 'RANK_OUTSIDE_BAND'), 'f'),
+    ).toBe('That rank is outside P2. P2 ranks are 33–60.');
+    expect(apiErrorMessage(new ApiError(422, 'x', undefined, 'RANK_OUTSIDE_BAND'), 'f')).toMatch(
+      /outside this project's priority band/,
+    );
+    expect(apiErrorMessage(new ApiError(422, 'x', 'raw', 'RANK_AND_HUB_RANK'), 'f')).toBe(
+      'Give one rank only. Reload the page and try again.',
+    );
+  });
   it('P36-R03: 503 BAND_RANK_BUSY reads as the contract §5 copy', () => {
     expect(apiErrorMessage(new ApiError(503, 'x', 'raw', 'BAND_RANK_BUSY', 5), 'f')).toBe(
       'Another priority change is being saved. Please try again in a moment.',

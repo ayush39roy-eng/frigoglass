@@ -13,6 +13,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+import domain_constants as dc
 from schemas.delivery import DeliveryByYearOut, DeliveryUnavailable, LeftOutReason
 from schemas.whatif import (
     BookingStatusLiteral,
@@ -47,7 +48,7 @@ MAX_EXCLUDED_PLAN_PROJECTS = 2000
 
 _RowKey = Annotated[str, Field(pattern=r"^row-\d{1,7}$")]
 #: ADR 0073 (R64-2): every step-id pattern accepts `[A-Z]` (O–Z are added steps).
-_StepId = Annotated[str, Field(pattern=r"^(PDD|OEM)-[A-Z]$")]
+_StepId = Annotated[str, Field(pattern=dc.STEP_ID_PATTERN)]
 _Id = Annotated[str, Field(min_length=1, max_length=64)]
 _Raw = Annotated[str, Field(max_length=200)]
 _Weeks = Annotated[int, Field(ge=0, le=104)]

@@ -318,22 +318,34 @@ def tail_flags(
             run_week=run_week,
         )
     )
-    design_rows = [
-        (s.assigned_engineer_id, s.end_week)
-        for o in output.project_outcomes
-        for s in o.steps
-        if s.kind == "design"
-        and not s.skipped
-        and s.assigned_engineer_id is not None
-        and s.leader_team is None
-    ] + [
-        # ADR 0075 (R66-8): a team row books every listed member.
-        (eid, s.end_week)
-        for o in output.project_outcomes
-        for s in o.steps
-        if s.kind == "design" and not s.skipped and s.leader_team is not None
-        for eid, _fte in s.leader_team
-    ]
+    design_rows = (
+        [
+            (s.assigned_engineer_id, s.end_week)
+            for o in output.project_outcomes
+            for s in o.steps
+            if s.kind == "design"
+            and not s.skipped
+            and s.assigned_engineer_id is not None
+            and s.leader_team is None
+        ]
+        + [
+            # ADR 0075 (R66-8): a team row books every listed member.
+            (eid, s.end_week)
+            for o in output.project_outcomes
+            for s in o.steps
+            if s.kind == "design" and not s.skipped and s.leader_team is not None
+            for eid, _fte in s.leader_team
+        ]
+        + [
+            # ADR 0077 (R68-9 / R68-11 as ruled): a helper booking ends at
+            # `from_week + weeks_booked - 1`.
+            (h.engineer_id, h.from_week + h.weeks_booked - 1)
+            for o in output.project_outcomes
+            for s in o.steps
+            if s.kind == "design" and not s.skipped and s.helpers
+            for h in s.helpers
+        ]
+    )
     # ADR 0075 (R66-8): every member of a leader team leads its project.
     leaders = [
         (p.project_id, lid)

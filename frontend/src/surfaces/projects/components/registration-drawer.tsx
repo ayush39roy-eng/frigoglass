@@ -14,7 +14,7 @@ import type { PriorityMoveApi } from '@/components/shared/priority-move/priority
 import { hubsInScope } from '@/components/shared/hub-filter/hub-scope';
 import { ApiError } from '@/lib/api/client';
 import { CONFLICT_COPY, sendEditWithBase } from '@/lib/api/edit-conflict';
-import { withServedLeaderIds } from '@/lib/leader-team';
+import { withServedEditFields } from '@/lib/step-helpers';
 import type { Hub } from '@/lib/api/reference';
 import { queryKeys } from '@/lib/query-keys';
 import { cn } from '@/lib/utils';
@@ -427,7 +427,7 @@ function EditBody({
         const sent = await sendEditWithBase({
           body: identity,
           // P66: `base` of a changed team is the served team's ids.
-          original: withServedLeaderIds(startedFrom),
+          original: withServedEditFields(startedFrom),
           send: (withBase) => updateMut.mutateAsync({ projectId: project.id, body: withBase }),
           ask: conflict.ask,
           onUseTheirs: async () => {

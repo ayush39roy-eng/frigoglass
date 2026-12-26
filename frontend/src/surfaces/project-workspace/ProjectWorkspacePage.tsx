@@ -17,6 +17,7 @@ import { AskAgentPanel } from './components/ask-agent-panel';
 import { DetailsPanel } from './components/details-panel';
 import { FilesPanel } from './components/files-panel';
 import { ProgressPanel } from './components/progress-panel';
+import { ProjectStepsSection } from './components/project-steps-section';
 import { WorkspaceEditHost } from './components/workspace-edit-host';
 import { WorkspaceHeader } from './components/workspace-header';
 import { useRecalcFlow } from './hooks/use-recalc-flow';
@@ -115,6 +116,11 @@ export default function ProjectWorkspacePage(): React.JSX.Element {
                   financialsVisible={reg.read}
                 />
                 <ProgressPanel data={data} canWrite={canWrite} onSaveStage={saveStage} recalc={recalc} />
+                {/* P69 (ADR 0078): the project's own steps; add / edit / remove for whoever may edit its details.
+                    P67-69-R03: its read needs Project Registration READ, so it is mounted only then. */}
+                {reg.read ? (
+                  <ProjectStepsSection project={data.project} stages={data.stages} canEdit={canWrite && reg.write} />
+                ) : null}
               </div>
               <div className="flex min-w-0 flex-col gap-gutter">
                 <FilesPanel projectId={data.project.id} files={data.files} canWrite={canWrite} />

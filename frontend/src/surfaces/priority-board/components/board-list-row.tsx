@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { GripVertical, Loader2, Snowflake } from 'lucide-react';
 import { GlobalRankMarker } from '@/components/shared/global-rank-marker';
 import { HubRankFlag } from '@/components/shared/hub-rank-flag';
-import { hubRankScope, rankTooltip } from '@/lib/hub-rank';
+import { MultiResourceBadge } from '@/components/shared/multi-resource-badge';
+import { hubRankScope, isFirstInHub, rankFactsOf, rankTooltip } from '@/lib/hub-rank';
 import { BoardHubFilterContext } from '../lib/board-hub-filter';
 
 import { PRIORITY_BAND_TITLE } from '@/components/shared/priority-band-meta';
@@ -59,11 +60,12 @@ export const BoardListRow = React.memo(function BoardListRow({
     capacityFill: card.capacity_fill,
     scoreBand: card.score_band,
   });
-  // P60 (ADR 0068): the served hub rank is the rank shown and edited; the global
-  // band_rank is on hover (and "G16") only without a hub filter.
+  // P60 (ADR 0068) + P67 (ADR 0076): the served continuous hub number is the rank
+  // shown and edited; the overall number is on hover (and the globe marker) only
+  // without a hub filter.
   const hubFiltered = React.useContext(BoardHubFilterContext);
-  const rank = card.hub_rank ?? null;
-  const facts = { priority: servedPriority, hub: card.hub, hub_rank: card.hub_rank, hub_band_size: card.hub_band_size, band_rank: card.band_rank };
+  const rank = card.hub_overall_rank ?? null;
+  const facts = rankFactsOf(card, servedPriority, card.hub);
   const scope = hubRankScope(card.hub, servedPriority);
   const tooltip = rankTooltip(facts, hubFiltered);
   const rankControls = rankable && rank !== null && onRankTo !== undefined;
@@ -107,6 +109,7 @@ export const BoardListRow = React.memo(function BoardListRow({
             rank={rank}
             inert={rankInert || pending}
             knownLast={knownLast}
+            knownFirst={isFirstInHub(card)}
             onMove={rankTo}
             orientation="stack"
             scope={scope}
@@ -114,7 +117,7 @@ export const BoardListRow = React.memo(function BoardListRow({
         </>
       ) : (
         <>
-          {/* P36 (ADR 0050): the served band_rank — the position in the whole band, which
+          {/* P36 (ADR 0050) / P67: the served continuous hub number (overall numbers across bands), which
               filters never change. While a move is pending the served rank is stale: "…". */}
           <span
             className="mt-1 w-6 shrink-0 text-right font-mono text-2xs tabular-nums text-text-muted"
@@ -129,7 +132,7 @@ export const BoardListRow = React.memo(function BoardListRow({
         </>
       )}
       {rank !== null ? <HubRankFlag hub={card.hub} className="mt-1.5" /> : null}
-      {rank !== null && !pending ? <GlobalRankMarker bandRank={card.band_rank} hidden={hubFiltered} className="mt-1.5" /> : null}
+      {rank !== null && !pending ? <GlobalRankMarker rank={card.overall_rank} hidden={hubFiltered} className="mt-1.5" /> : null}
       {draggable ? (
         <button
           type="button"
@@ -172,6 +175,10 @@ export const BoardListRow = React.memo(function BoardListRow({
           <Snowflake className="size-3" aria-hidden="true" />
           <span className="sr-only">Frozen</span>
         </span>
+      ) : null}
+      {/* P68 (ADR 0077, R68-8): served; scheduled first, like a VIP. */}
+      {card.multi_resource === true ? (
+        <MultiResourceBadge compact className="mt-0.5" countsTowardYear={card.counts_toward_year} />
       ) : null}
       {/* P59 (owner 2026-11-23): the row shows the SET priority only; the score's
           calculated band is its hover text. */}

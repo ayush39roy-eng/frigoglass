@@ -440,6 +440,10 @@ def step_slot(step_id: str, sequence_order: int) -> int | None:
     order). None for an added step (O–Z, ADR 0073): it takes the fallback
     colour `ADDED_STEP_HEX`."""
 
+    if dc.is_project_step_id(step_id):
+        # ADR 0078 (R69-2 as ruled, F11): a project-only step has no palette
+        # slot; never a seeded letter from its `sequence_order`.
+        return None
     m = _STEP_CODE_RE.match(step_id)
     if m:
         letter = m.group(2)
@@ -457,6 +461,9 @@ def step_ink(step_id: str, sequence_order: int) -> str:
 
 
 def step_letter(step_id: str, sequence_order: int) -> str:
+    if dc.is_project_step_id(step_id):
+        # ADR 0078: its own id ("PS-12"), never a seeded letter.
+        return step_id
     m = _STEP_CODE_RE.match(step_id)
     if m:
         return m.group(2)

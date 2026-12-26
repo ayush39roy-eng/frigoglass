@@ -64,7 +64,7 @@ from api.errors import HTTP_422, CodedHTTPException, field_error
 from models.audit import AuditLogEntry
 from models.enums import ProjectStatus, WorkflowStepKind, WorkflowStepStatus
 from models.project import Project
-from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate
+from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate, project_templates_filter
 from scheduling import certification_off_skips, is_partial_room
 from scheduling.effort_split import EffortSplitRejected
 from services.passed_steps import live_passed_step_ids
@@ -130,7 +130,11 @@ async def load_step_context(
         (
             await db.execute(
                 select(WorkflowStepTemplate)
-                .where(WorkflowStepTemplate.workflow_id == workflow_id)
+                .where(
+                    WorkflowStepTemplate.workflow_id == workflow_id,
+                    # ADR 0078: the workflow's steps and this project's own.
+                    project_templates_filter(project.id),
+                )
                 .order_by(WorkflowStepTemplate.sequence_order)
             )
         ).scalars()
@@ -143,6 +147,11 @@ async def load_step_context(
             )
         ).scalars()
     }
+    # ADR 0078 (R69-5): the project's own row order (a project-only step
+    # shifts its later rows).
+    templates.sort(
+        key=lambda t: (rows[t.id].sequence_order if t.id in rows else t.sequence_order, t.id)
+    )
     return StepContext(
         workflow_id=workflow_id,
         templates=templates,

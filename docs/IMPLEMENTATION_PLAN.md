@@ -2870,3 +2870,34 @@ Owner: "add a option to add a step like in pdd and all if superadmin want". Answ
 | P66-R01 | **Gate FAIL fix (qa-inspector):** map the leader 422 codes `LEADER_NOT_IN_CAPACITY_HUB`, `LEADER_CAT_NOT_ALLOWED`, `UNKNOWN_LEADER`, `LEADER_IDS_MISMATCH` in the form and the grid | frontend-builder | T04 | gate test file | DONE (MEMORY 2026-12-15 "P66-R01 re-check") |
 | P66-F01 | Server-side eligible-leader filter (`GET /engineers?eligible_for_project=`), reusing the scheduler's category predicate; pickers use it. Re-check kept members on a hub or category change (security L-1) | backend + frontend | T05 | pytest, vitest | TODO |
 | P66-T05 | Gate: qa, workflow (I71; team-of-1 projects byte-identical on the seeded DB), security | three gatekeepers | T02–T04 | three PASSes | DONE (MEMORY 2026-12-15 "P66-R01 re-check": combined PASS) |
+
+## P67 — Continuous rank across bands (ADR 0076, Accepted 2026-12-18; owner 2026-12-18)
+
+| ID | Task | Owner | Deps | Verify | Status |
+|---|---|---|---|---|---|
+| P67-T01 | ADR 0076, DOMAIN_RULES R67-1…R67-7 + I72, OQ #129 | orchestrator | — | docs; MEMORY | DONE (MEMORY 2026-12-18 "P67/P68/P69-T01") |
+| P67-T02 | Backend: serve `overall_rank`, `hub_overall_rank` and their `_first/_last` ranges on every read that serves `band_rank`/`hub_rank` (projects, register, board, dashboard register, workspace, preview); accept `to_overall_rank` / `to_hub_overall_rank` on the rank writes (R67-6, 422 `RANK_OUTSIDE_BAND`); exports carry overall numbers; I72 test | backend-builder | T01 | pytest targeted + contract; MEMORY | DONE (MEMORY 2026-12-18 "P67-T02") |
+| P67-T03 | Frontend: show and type the overall numbers everywhere a rank is shown (board, register, form, workspace, dashboard), ADR 0068 display rule; range hint "P2 ranks are 33–60"; `RANK_OUTSIDE_BAND` copy | frontend-builder | T02 contract | vitest, tsc/eslint, axe; MEMORY | DONE (MEMORY 2026-12-18 "P67-T03") |
+
+## P68 — Step helpers; multi-resource projects schedule first (ADR 0077, Accepted 2026-12-18; owner 2026-12-18)
+
+| ID | Task | Owner | Deps | Verify | Status |
+|---|---|---|---|---|---|
+| P68-T01 | ADR 0077, DOMAIN_RULES R68-1…R68-12 + I73, OQ #130 | orchestrator | — | docs; MEMORY | DONE (MEMORY 2026-12-18 "P67/P68/P69-T01") |
+| P68-T02 | workflow-auditor ruling on ADR 0077 + 0078 (span formula, booking, fixed rows, key 2, I73/I74) | workflow-auditor | T01 | ruling in MEMORY | DONE — ACCEPT WITH CHANGES (MEMORY 2026-12-18 "P68-T02 (workflow-auditor)") |
+| P68-T03 | Engine: `ProjectInput.step_helpers`, `multi_resource` in key 2 (greedy, Monte Carlo, What-if strip, CP-SAT fallback), span R68-5, booking R68-6/7, run-row `helpers`, I73 in invariants; goldens unchanged + new goldens | algorithm-engineer | T02 | pytest scheduling + goldens; MEMORY | DONE (MEMORY 2026-12-18 "P68-T03 + P69-T02"; scheduling 1159 passed, 95.85%) |
+| P68-T04 | Backend: additive migration (`project_step_helpers`, run-row `helpers` JSONB); `step_helpers` on PATCH/create with R68-2/R68-3; engine input; persist rows; load/capacity/status/Gantt/exports R68-9; `multi_resource` served; deactivation R68-11 | backend-builder | T03 contract | pytest + migration up/down/up; MEMORY | DONE (MEMORY 2026-12-18 "P68-T04 + P69-T03 (backend-builder)") |
+| P68-T05 | Frontend: "Step helpers" in the project Edit form and Workspace (step, engineer, amount, weeks/days); Multi-resource badge (board, register, Gantt, workspace); Gantt tooltip helpers; error copy | frontend-builder | T04 contract | vitest, tsc/eslint, axe; MEMORY | DONE (MEMORY 2026-12-18 "P68-T05 + P69-T04 (frontend-builder)") |
+
+## P69 — Project-only steps (ADR 0078, Accepted 2026-12-18; owner 2026-12-18)
+
+| ID | Task | Owner | Deps | Verify | Status |
+|---|---|---|---|---|---|
+| P67-69-R02 | **Gate FAIL fix (qa-inspector, MEMORY 2026-12-19 "P67–P69 gate — qa-inspector: FAIL")**: PATCH of a project-only step's `predecessor_ids` silently keeps links stored on another PS step's `successor_ids`; treat sent `predecessor_ids` as the full set, drop the step from other PS steps' `successor_ids` in the same transaction after the cycle check, audit, `moves_plan` warning | backend-builder | gate | `test_p67_p69_qa_gate.py::test_ps_predecessor_edit_reads_back_what_was_sent` passes without xfail | DONE (MEMORY 2026-12-19 "P67-69-R02 (backend-builder)") |
+| P67-69-R03 | **Gate FAIL fix (qa-inspector)**: `ProjectStepsSection` calls `GET /projects/{id}/steps` for Engineer / Executive Viewer (no Registration READ) and shows a false 403 alert; mount/enable only with `project_registration` read | frontend-builder | gate | `project-steps-section.p67-69-gate.test.tsx` passes without `.fails` | DONE (MEMORY 2026-12-19 "P67-69-R03 (frontend-builder)") |
+| P67-69-R01 | **Gate FAIL fix (workflow-auditor, MEMORY 2026-12-19 "P67–P69 gate — workflow-auditor: FAIL")**: What-if register re-import 500s when the current step is `PS-n` — `register_export._STEP_LEAD` and `parse_step` read PS ids; the workflow remap (`whatif_import_register.py:743`) never touches PS ids; keep PS stage only for in-place merge edits, else warning + first step; never 500 on a stage value; regression test. Also (non-blocking, fixed now): `step_predecessors_for_run` includes PS successor edges; security L-1 (drop helper `fte`/`effort` from Gantt step rows), L-2 (p76a downgrade guard also refuses while helper rows exist) | backend-builder | gate | regression test; scheduling 1159 + goldens; MEMORY | DONE (MEMORY 2026-12-19 "P67-69-R01 (backend-builder)") |
+| P69-T01 | ADR 0078, DOMAIN_RULES R69-1…R69-10 + I74, OQ #131 | orchestrator | — | docs; MEMORY | DONE (MEMORY 2026-12-18 "P67/P68/P69-T01") |
+| P69-T02 | Engine: `ProjectInput.extra_steps` (project-only templates with successors), per-project DAG R69-6, ids `PS-n`, I74 golden; CP-SAT fallback | algorithm-engineer | P68-T02 | pytest scheduling + goldens; MEMORY | DONE (MEMORY 2026-12-18 "P68-T03 + P69-T02"; scheduling 1159 passed, 95.85%) |
+| P69-T03 | Backend: additive migration (`workflow_step_templates.project_id`, `successor_ids`, `removed_at`, sequence, partial unique key); `POST/PATCH/DELETE /projects/{id}/steps` R69-1…R69-10; global readers filter `project_id IS NULL`; engine input | backend-builder | P69-T02 contract | pytest + migration; MEMORY | DONE (MEMORY 2026-12-18 "P68-T04 + P69-T03 (backend-builder)") |
+| P69-T04 | Frontend: "Add step to this project" dialog (Workspace / project page), edit and remove; project-only steps marked in Gantt / Matrix / register | frontend-builder | T03 contract | vitest, tsc/eslint, axe; MEMORY | DONE (MEMORY 2026-12-18 "P68-T05 + P69-T04 (frontend-builder)") |
+| P67-69-T05 | Gate: qa, workflow (I72–I74; no-helper/no-extra-step portfolio byte-identical apart from the R68-8 queue jump of existing teams), security | three gatekeepers | all | three PASSes | DONE (MEMORY 2026-12-19 "P67–P69 gate — combined result: PASS") |

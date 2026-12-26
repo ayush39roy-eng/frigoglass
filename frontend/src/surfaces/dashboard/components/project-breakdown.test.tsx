@@ -74,7 +74,7 @@ function row(over: Partial<ProjectFilterRow> = {}): ProjectFilterRow {
     band_rank: null,
     band_size: null,
     hub_rank: null,
-    hub_band_size: null,
+    hub_band_size: null, overall_rank: null, overall_rank_first: null, overall_rank_last: null, hub_overall_rank: null, hub_overall_rank_first: null, hub_overall_rank_last: null,
     actual_start_week: null,
     actual_end_week: null,
     priority_label: null,

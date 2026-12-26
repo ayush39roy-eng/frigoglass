@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import type { EditConflict } from '@/lib/api/edit-conflict';
 import { useHubs } from '@/lib/api/reference';
+import { helperAmountText } from '@/lib/step-helpers';
 
 /**
  * P47-T03 (ADR 0059 C2): the conflict dialog's readable form of a project's
@@ -32,6 +33,21 @@ export function useProjectConflictFormat(): (conflict: EditConflict, value: unkn
             return i === 0 && value.length > 1 ? `${name} (main)` : name;
           })
           .join(', ');
+      }
+      // P68 (ADR 0077): the helper list `{step_id, engineer_id, amount, unit}`.
+      if (conflict.field === 'step_helpers' && Array.isArray(value)) {
+        if (value.length === 0) return 'No helpers';
+        return value
+          .map((h: unknown) => {
+            if (!h || typeof h !== 'object') return String(h);
+            const o = h as { step_id?: unknown; engineer_id?: unknown; amount?: unknown; unit?: unknown };
+            const name = typeof o.engineer_id === 'string' ? (engineerName(o.engineer_id) ?? o.engineer_id) : '?';
+            const amount = typeof o.amount === 'number' && (o.unit === 'weeks' || o.unit === 'days')
+              ? helperAmountText({ amount: o.amount, unit: o.unit })
+              : '';
+            return `${String(o.step_id ?? '?')}: ${name}${amount ? `, ${amount}` : ''}`;
+          })
+          .join('; ');
       }
       if (typeof value !== 'string') return null;
       if (conflict.field === 'hub_id') return hubs?.find((h) => h.id === value)?.name ?? null;

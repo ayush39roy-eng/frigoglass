@@ -802,7 +802,7 @@ def test_p75a_migration_converts_and_up_down_up() -> None:
                    "to_week) VALUES ($1, $2, $3, $4, $5)",
               uuid.uuid4(), projects[pn], eng[en], frm, to, fetch="exec")
 
-        r = run_alembic(["upgrade", "head"], url)
+        r = run_alembic(["upgrade", "p75a_leader_team"], url)
         assert r.returncode == 0, r.stderr
         assert q(url, "SELECT version_num FROM alembic_version") == "p75a_leader_team"
         team = q(url, "SELECT engineer_id FROM project_leaders WHERE project_id = $1 "
@@ -829,7 +829,7 @@ def test_p75a_migration_converts_and_up_down_up() -> None:
         assert q(url, "SELECT count(*) FROM project_leaders") == 0
         assert q(url, "SELECT count(*) FROM information_schema.columns WHERE table_name = "
                       "'schedule_run_project_steps' AND column_name = 'leader_team'") == 0
-        r = run_alembic(["upgrade", "head"], url)
+        r = run_alembic(["upgrade", "p75a_leader_team"], url)
         assert r.returncode == 0, r.stderr
         assert q(url, "SELECT version_num FROM alembic_version") == "p75a_leader_team"
 

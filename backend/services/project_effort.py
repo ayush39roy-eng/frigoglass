@@ -90,7 +90,12 @@ from models.audit import AuditLogEntry
 from models.enums import WorkflowStepStatus
 from models.hub import Hub
 from models.project import Project, workflow_id_for_hub
-from models.workflow import ProjectWorkflowStep, WorkflowLeadTime, WorkflowStepTemplate
+from models.workflow import (
+    GLOBAL_TEMPLATE,
+    ProjectWorkflowStep,
+    WorkflowLeadTime,
+    WorkflowStepTemplate,
+)
 from scheduling import is_partial_room
 from scheduling.effort_split import (
     NOT_APPLIED_ALL_EXCLUDED,
@@ -387,7 +392,7 @@ async def validate_effort_split(
                 WorkflowStepTemplate.id,
                 WorkflowStepTemplate.sequence_order,
                 WorkflowStepTemplate.kind,
-            ).where(WorkflowStepTemplate.workflow_id == workflow_id)
+            ).where(WorkflowStepTemplate.workflow_id == workflow_id, GLOBAL_TEMPLATE)
         )
     ).all()
     # R33-2: the split's weights are the template's immutable

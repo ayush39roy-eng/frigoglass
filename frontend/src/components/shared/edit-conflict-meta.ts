@@ -88,6 +88,8 @@ const FIELD_LABELS: Record<string, string> = {
   // P66 (ADR 0075): the leader team (project PATCH `leader_engineer_ids`)
   leader_engineer_ids: 'Leaders',
   leaders: 'Leaders',
+  // P68 (ADR 0077): the step helpers (project PATCH `step_helpers`)
+  step_helpers: 'Step helpers',
 };
 
 /** "leader_engineer_id" → "Project leader"; an unknown key is humanised. */

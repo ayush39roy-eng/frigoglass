@@ -13,7 +13,7 @@ import { PRIORITY_LABELS } from '@/types/enums';
 
 /**
  * Owner request 2026-11-17: ↑ / ↓ and a typed position on every board card
- * (Cards and List layouts), sent as `{ to_rank }` through the shared preview,
+ * (Cards and List layouts), sent as `{ to_hub_overall_rank }` (P67) through the shared preview,
  * which is now a right-hand side panel. The API module is mocked; every figure
  * asserted is served.
  */
@@ -73,6 +73,13 @@ function card(id: string, overrides: Partial<PriorityBoardCard> = {}): PriorityB
     band_rank: 1,
     hub_rank: overrides.band_rank === undefined ? 1 : overrides.band_rank,
     hub_band_size: null,
+    // P67 (ADR 0076): a P1 fixture — the continuous numbers equal the in-band ones (no higher band).
+    overall_rank: overrides.band_rank === undefined ? 1 : overrides.band_rank,
+    overall_rank_first: null,
+    overall_rank_last: null,
+    hub_overall_rank: overrides.hub_rank !== undefined ? overrides.hub_rank : overrides.band_rank === undefined ? 1 : overrides.band_rank,
+    hub_overall_rank_first: null,
+    hub_overall_rank_last: null,
     frozen: false,
     ...overrides,
   };
@@ -189,13 +196,13 @@ beforeEach(() => {
 });
 
 describe('Priority board ↑ / ↓ (owner request 2026-11-17)', () => {
-  it('↑ previews { hub_rank: rank − 1 } in the right-hand side panel beside the board; Yes confirms with the token', async () => {
+  it('↑ previews { to_hub_overall_rank: rank − 1 } in the right-hand side panel beside the board; Yes confirms with the token', async () => {
     const user = userEvent.setup();
     renderWithProviders(<PriorityBoardPage />);
     await screen.findByRole('link', { name: 'Bob Cooler' });
     await user.click(up('Bob Cooler'));
 
-    expect(move.previewProjectBandRank).toHaveBeenCalledWith('b', { hub_rank: 1 }, expect.anything());
+    expect(move.previewProjectBandRank).toHaveBeenCalledWith('b', { to_hub_overall_rank: 1 }, expect.anything());
     expect(move.previewProjectPriority).not.toHaveBeenCalled();
     // Shown optimistically before the card that holds rank 1 now, pending.
     expect(p1Names()).toEqual(['Bob Cooler', 'Ann Cooler', 'Cid Cooler']);
@@ -209,16 +216,16 @@ describe('Priority board ↑ / ↓ (owner request 2026-11-17)', () => {
     expect(screen.getByTestId('priority-board')).toBeInTheDocument();
 
     await yes(user, panel);
-    expect(move.moveProjectBandRank).toHaveBeenCalledWith('b', { hub_rank: 1 }, 'tok-r');
+    expect(move.moveProjectBandRank).toHaveBeenCalledWith('b', { to_hub_overall_rank: 1 }, 'tok-r');
     expect(await screen.findByRole('dialog', { name: 'Moved to position 1 in R&D-Greece · P1' })).toBeInTheDocument();
   });
 
-  it('↓ previews { hub_rank: rank + 1 }', async () => {
+  it('↓ previews { to_hub_overall_rank: rank + 1 }', async () => {
     const user = userEvent.setup();
     renderWithProviders(<PriorityBoardPage />);
     await screen.findByRole('link', { name: 'Ann Cooler' });
     await user.click(down('Ann Cooler'));
-    expect(move.previewProjectBandRank).toHaveBeenCalledWith('a', { hub_rank: 2 }, expect.anything());
+    expect(move.previewProjectBandRank).toHaveBeenCalledWith('a', { to_hub_overall_rank: 2 }, expect.anything());
     expect(p1Names()).toEqual(['Bob Cooler', 'Ann Cooler', 'Cid Cooler']);
     expect(await screen.findByRole('dialog', { name: 'Move Ann Cooler to position 2 in R&D-Greece · P1?' })).toBeInTheDocument();
   });
@@ -263,7 +270,7 @@ describe('Priority board ↑ / ↓ (owner request 2026-11-17)', () => {
     await screen.findByRole('link', { name: 'Nub Cooler' });
     expect(down('Nub Cooler')).toBeEnabled();
     await user.click(down('Nub Cooler'));
-    expect(move.previewProjectBandRank).toHaveBeenCalledWith('n', { hub_rank: 25 }, expect.anything());
+    expect(move.previewProjectBandRank).toHaveBeenCalledWith('n', { to_hub_overall_rank: 25 }, expect.anything());
     const panel = await screen.findByRole('dialog', { name: 'Position not changed' });
     expect(within(panel).getByTestId('preview-error')).toHaveTextContent(
       "Nub Cooler is already last in R&D-Greece · P1, so it can't move down. Nothing was changed.",
@@ -296,7 +303,7 @@ describe('Priority board ↑ / ↓ (owner request 2026-11-17)', () => {
     expect(p1Names()).toEqual(['Ann Cooler', 'Bob Cooler', 'Cid Cooler']);
   });
 
-  it('List layout: ↑ / ↓ sit on every row and send to_rank through the same panel', async () => {
+  it('List layout: ↑ / ↓ sit on every row and send to_hub_overall_rank through the same panel', async () => {
     const user = userEvent.setup();
     renderWithProviders(<PriorityBoardPage />);
     await screen.findByRole('link', { name: 'Ann Cooler' });
@@ -304,7 +311,7 @@ describe('Priority board ↑ / ↓ (owner request 2026-11-17)', () => {
     expect(screen.getAllByTestId('board-list-row')).toHaveLength(4);
     expect(up('Ann Cooler')).toBeDisabled();
     await user.click(down('Bob Cooler'));
-    expect(move.previewProjectBandRank).toHaveBeenCalledWith('b', { hub_rank: 3 }, expect.anything());
+    expect(move.previewProjectBandRank).toHaveBeenCalledWith('b', { to_hub_overall_rank: 3 }, expect.anything());
     const panel = await screen.findByRole('dialog', { name: 'Move Bob Cooler to position 3 in R&D-Greece · P1?' });
     expect(panel).toHaveAttribute('data-side', 'right');
   });
@@ -335,7 +342,7 @@ describe('Priority board ↑ / ↓ (owner request 2026-11-17)', () => {
 });
 
 describe('Priority board typed position (owner request 2026-11-17)', () => {
-  it('the position chip is an input; typing a number + Enter previews { to_rank }', async () => {
+  it('the position chip is an input; typing a number + Enter previews { to_hub_overall_rank }', async () => {
     const user = userEvent.setup();
     renderWithProviders(<PriorityBoardPage />);
     await screen.findByRole('link', { name: 'Ann Cooler' });
@@ -344,12 +351,12 @@ describe('Priority board typed position (owner request 2026-11-17)', () => {
     await user.clear(field);
     await user.type(field, '3{Enter}');
     expect(move.previewProjectBandRank).toHaveBeenCalledTimes(1);
-    expect(move.previewProjectBandRank).toHaveBeenCalledWith('a', { hub_rank: 3 }, expect.anything());
+    expect(move.previewProjectBandRank).toHaveBeenCalledWith('a', { to_hub_overall_rank: 3 }, expect.anything());
     // After Cid (rank 3 now), pending.
     expect(p1Names()).toEqual(['Bob Cooler', 'Cid Cooler', 'Ann Cooler']);
     const panel = await screen.findByRole('dialog', { name: 'Move Ann Cooler to position 3 in R&D-Greece · P1?' });
     await yes(user, panel);
-    expect(move.moveProjectBandRank).toHaveBeenCalledWith('a', { hub_rank: 3 }, 'tok-r');
+    expect(move.moveProjectBandRank).toHaveBeenCalledWith('a', { to_hub_overall_rank: 3 }, 'tok-r');
     // Focus moved into the panel and back: the blur never sent a second request.
     expect(move.previewProjectBandRank).toHaveBeenCalledTimes(1);
   });
@@ -362,7 +369,7 @@ describe('Priority board typed position (owner request 2026-11-17)', () => {
     await user.clear(field);
     await user.type(field, '1');
     await user.tab();
-    expect(move.previewProjectBandRank).toHaveBeenCalledWith('c', { hub_rank: 1 }, expect.anything());
+    expect(move.previewProjectBandRank).toHaveBeenCalledWith('c', { to_hub_overall_rank: 1 }, expect.anything());
     expect(await screen.findByRole('dialog', { name: 'Move Cid Cooler to position 1 in R&D-Greece · P1?' })).toBeInTheDocument();
   });
 
@@ -409,7 +416,7 @@ describe('Priority board typed position (owner request 2026-11-17)', () => {
     const field = positionOf('Ann Cooler');
     await user.clear(field);
     await user.type(field, '9{Enter}');
-    expect(move.previewProjectBandRank).toHaveBeenCalledWith('a', { hub_rank: 9 }, expect.anything());
+    expect(move.previewProjectBandRank).toHaveBeenCalledWith('a', { to_hub_overall_rank: 9 }, expect.anything());
     const panel = await screen.findByRole('dialog', { name: 'Position not changed' });
     expect(within(panel).getByTestId('preview-error')).toHaveTextContent(
       'There is no position 9 in R&D-Greece · P1: the band has fewer projects than that. Choose a smaller number. Nothing was changed.',
@@ -430,7 +437,7 @@ describe('Priority board typed position (owner request 2026-11-17)', () => {
     expect(within(cardOf('Cid Cooler')).getByTestId('board-rank-input')).toBe(field);
     await user.clear(field);
     await user.type(field, '2{Enter}');
-    expect(move.previewProjectBandRank).toHaveBeenCalledWith('c', { hub_rank: 2 }, expect.anything());
+    expect(move.previewProjectBandRank).toHaveBeenCalledWith('c', { to_hub_overall_rank: 2 }, expect.anything());
   });
 
   it('has no serious/critical axe violations with the controls (Cards and List) and with the panel open', async () => {
@@ -444,5 +451,124 @@ describe('Priority board typed position (owner request 2026-11-17)', () => {
     const panel = await screen.findByRole('dialog', { name: 'Move Ann Cooler to position 2 in R&D-Greece · P1?' });
     await waitFor(() => expect(within(panel).getByRole('button', { name: 'Yes, apply' })).toBeEnabled());
     expect(await seriousAxeViolations(panel)).toEqual([]);
+  });
+});
+
+/**
+ * P67 (ADR 0076): continuous numbers. P1 has 32 ranked projects (10 of them in
+ * R&D-Greece), so P2 starts at 33 overall and at 11 in the hub. The board prints
+ * the served numbers; the browser derives none of them.
+ */
+const CONTINUOUS = board({
+  P1: [
+    card('z', {
+      name: 'Zed Cooler',
+      band_rank: 32,
+      hub_rank: 10,
+      overall_rank: 32,
+      overall_rank_first: 1,
+      overall_rank_last: 32,
+      hub_overall_rank: 10,
+      hub_overall_rank_first: 1,
+      hub_overall_rank_last: 10,
+    }),
+  ],
+  P2: [
+    card('x', {
+      name: 'Xen Freezer',
+      band_rank: 1,
+      hub_rank: 1,
+      overall_rank: 33,
+      overall_rank_first: 33,
+      overall_rank_last: 60,
+      hub_overall_rank: 11,
+      hub_overall_rank_first: 11,
+      hub_overall_rank_last: 14,
+    }),
+    card('y', {
+      name: 'Yew Freezer',
+      band_rank: 2,
+      hub_rank: 2,
+      overall_rank: 34,
+      overall_rank_first: 33,
+      overall_rank_last: 60,
+      hub_overall_rank: 12,
+      hub_overall_rank_first: 11,
+      hub_overall_rank_last: 14,
+    }),
+  ],
+});
+
+describe('P67 (ADR 0076) continuous rank numbers on the board', () => {
+  beforeEach(() => serve(CONTINUOUS));
+
+  it('P1 last is 32, P2 first is 33: the hub number is shown, the overall number on hover and as the globe marker', async () => {
+    renderWithProviders(<PriorityBoardPage />);
+    await screen.findByRole('link', { name: 'Xen Freezer' });
+    expect(positionOf('Zed Cooler')).toHaveValue('10');
+    expect(within(cardOf('Zed Cooler')).getByTestId('global-rank-marker')).toHaveTextContent('32');
+    expect(positionOf('Xen Freezer', 'P2')).toHaveValue('11');
+    expect(within(cardOf('Xen Freezer')).getByTestId('global-rank-marker')).toHaveTextContent('33');
+    expect(positionOf('Xen Freezer', 'P2').getAttribute('title')).toBe(
+      '#11 in R&D-Greece · P2 · ranks 11–14\nGlobal: #33 in P2, all hubs · ranks 33–60\nType a number and press Enter to move it.',
+    );
+  });
+
+  it('↑ is disabled at the first of the served range (11, not 1); ↓ sends the next continuous number', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<PriorityBoardPage />);
+    await screen.findByRole('link', { name: 'Xen Freezer' });
+    expect(up('Xen Freezer', 'P2')).toBeDisabled();
+    await user.click(down('Xen Freezer', 'P2'));
+    expect(move.previewProjectBandRank).toHaveBeenCalledWith('x', { to_hub_overall_rank: 12 }, expect.anything());
+    expect(await screen.findByRole('dialog', { name: 'Move Xen Freezer to position 12 in R&D-Greece · P2?' })).toBeInTheDocument();
+  });
+
+  it('a hub filter hides the overall number and the typed number is still the hub one', async () => {
+    useHubFilterStore.getState().setSelection(['hub-gr'], []);
+    const user = userEvent.setup();
+    renderWithProviders(<PriorityBoardPage />);
+    await screen.findByRole('link', { name: 'Yew Freezer' });
+    expect(within(cardOf('Yew Freezer')).queryByTestId('global-rank-marker')).toBeNull();
+    expect(positionOf('Yew Freezer', 'P2').getAttribute('title')).toBe(
+      '#12 in R&D-Greece · P2 · ranks 11–14\nType a number and press Enter to move it.',
+    );
+    const field = positionOf('Yew Freezer', 'P2');
+    await user.clear(field);
+    await user.type(field, '14{Enter}');
+    expect(move.previewProjectBandRank).toHaveBeenCalledWith('y', { to_hub_overall_rank: 14 }, expect.anything());
+  });
+
+  it('RANK_OUTSIDE_BAND: the panel shows the server detail naming the range; nothing moves', async () => {
+    move.previewProjectBandRank.mockRejectedValue(
+      new ApiError(422, 'x', 'That rank is outside P2. P2 ranks in this hub are 11–14.', 'RANK_OUTSIDE_BAND'),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<PriorityBoardPage />);
+    await screen.findByRole('link', { name: 'Xen Freezer' });
+    const field = positionOf('Yew Freezer', 'P2');
+    await user.clear(field);
+    await user.type(field, '3{Enter}');
+    expect(move.previewProjectBandRank).toHaveBeenCalledWith('y', { to_hub_overall_rank: 3 }, expect.anything());
+    const panel = await screen.findByRole('dialog', { name: 'Position not changed' });
+    expect(within(panel).getByTestId('preview-error')).toHaveTextContent(
+      'That rank is outside P2. P2 ranks in this hub are 11–14. Nothing was changed.',
+    );
+    expect(move.moveProjectBandRank).not.toHaveBeenCalled();
+    expect(cardOf('Yew Freezer')).not.toHaveAttribute('data-pending');
+  });
+
+  it('RANK_OUTSIDE_BAND without a detail: the readable fallback copy', async () => {
+    move.previewProjectBandRank.mockRejectedValue(new ApiError(422, 'x', undefined, 'RANK_OUTSIDE_BAND'));
+    const user = userEvent.setup();
+    renderWithProviders(<PriorityBoardPage />);
+    await screen.findByRole('link', { name: 'Xen Freezer' });
+    const field = positionOf('Yew Freezer', 'P2');
+    await user.clear(field);
+    await user.type(field, '99{Enter}');
+    const panel = await screen.findByRole('dialog', { name: 'Position not changed' });
+    expect(within(panel).getByTestId('preview-error')).toHaveTextContent(
+      "That rank is outside this project's priority band. Type a number inside the band's range, or change the priority to move it to another band. Nothing was changed.",
+    );
   });
 });

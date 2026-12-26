@@ -43,6 +43,12 @@ export const P13_ROW_DEFAULTS: Pick<
   | 'band_size'
   | 'hub_rank'
   | 'hub_band_size'
+  | 'overall_rank'
+  | 'overall_rank_first'
+  | 'overall_rank_last'
+  | 'hub_overall_rank'
+  | 'hub_overall_rank_first'
+  | 'hub_overall_rank_last'
 > = {
   external_code: null,
   type: null,
@@ -79,6 +85,8 @@ export const P13_ROW_DEFAULTS: Pick<
   // P60 (ADR 0068)
   hub_rank: null,
   hub_band_size: null,
+  // P67 (ADR 0076)
+  overall_rank: null, overall_rank_first: null, overall_rank_last: null, hub_overall_rank: null, hub_overall_rank_first: null, hub_overall_rank_last: null,
 };
 
 /* ------------------------------------------------------------------------- */

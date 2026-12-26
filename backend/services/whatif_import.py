@@ -25,7 +25,8 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-from collections.abc import Callable, Sequence
+import re
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from typing import Any, cast
 
@@ -51,6 +52,7 @@ from scheduling.plan_import import (
     plan_from_label,
     run_plan_import,
 )
+from scheduling.types import ProjectInput
 from scheduling.weeks import (
     PLAN_YEAR_WEEKS,
     commercialized_within_year,
@@ -141,6 +143,7 @@ from services.whatif import (
 from services.whatif_baseline import WhatIfContext
 from services.whatif_import_register import (
     edits_in_place,
+    first_open_global_step,
     plan_overrides,
     run_plan_import_in_place,
     with_plan_overrides,
@@ -552,7 +555,25 @@ def parse_response(
         if ctx.scope.capacity_row_ok(e.capacity_hub) or e.engineer_id in res.matched_engineer_ids
     ]
     rows = []
+    # P67-69-R01: a stage value never fails the response model (a 500); a
+    # parser that ever yields an id outside the step-id pattern gets a
+    # coded warning and the first step instead.
+    stage_ok = re.compile(dc.STEP_ID_PATTERN)
+    stage_issues: list[ImportIssue] = []
     for r in res.rows:
+        stage_step_id = r.stage_step_id
+        if stage_step_id is not None and not stage_ok.fullmatch(stage_step_id):
+            stage_issues.append(
+                ImportIssue(
+                    row_key=r.key,
+                    file_row=r.file_row,
+                    field="stage",
+                    severity="warning",
+                    code="STAGE_UNKNOWN",
+                    message="The current step is not a step code; the first step is used.",
+                )
+            )
+            stage_step_id = None
         leader: dict[str, Any]
         if r.leader.kind == "existing":
             leader = {
@@ -580,7 +601,7 @@ def parse_response(
                     "lead_time_label": r.lead_time_label,
                     "status": r.status,
                     "status_raw": r.status_raw,
-                    "stage_step_id": r.stage_step_id,
+                    "stage_step_id": stage_step_id,
                     "stage_raw": r.stage_raw,
                     "rank": r.rank,
                     "priority": r.priority,
@@ -646,7 +667,8 @@ def parse_response(
                 message=i.message,
             )
             for i in res.issues
-        ],
+        ]
+        + stage_issues,
         counts=ImportCounts(**vars(res.counts)),
         plan_from_min_week=pctx.current_week,
         plan_week_choices=plan_week_choices(pctx.current_week, pctx.horizon_weeks),
@@ -718,6 +740,27 @@ def keeps_plan_project(r: ImportRow, mode: str) -> bool:
     return mode == "merge" and r.change_kind == "unchanged"
 
 
+def file_stage(
+    r: ImportRow,
+    wf: str,
+    wf_order: Mapping[str, Sequence[str]],
+    plan_by_id: Mapping[str, ProjectInput],
+) -> str | None:
+    """P67-69-R01 (R69-10 as ruled): the current step of the file project a
+    row becomes. A project-only `PS-<n>` (kept on the row for merge mode,
+    where its plan project stays in the run) is not a step a file project
+    has: the matched plan project's first workflow step not Done, else the
+    workflow's first step (None)."""
+
+    stage = r.stage_step_id
+    if stage is None or not dc.is_project_step_id(stage):
+        return stage
+    p = plan_by_id.get(r.matched_project_id) if r.matched_project_id is not None else None
+    if p is None or p.workflow_id != wf:
+        return None
+    return first_open_global_step(wf_order.get(wf, ()), p.step_progress)
+
+
 def to_engine_request(
     ctx: WhatIfContext, body: ImportSimulateRequest, window: PlanWindow | None = None
 ) -> EngineRequest:
@@ -730,8 +773,10 @@ def to_engine_request(
     if window is None:
         window = resolve_plan_window(ctx, body)
     wf_steps: dict[str, set[str]] = {}
-    for t in ctx.baseline.schedule.workflow_steps:
+    wf_order: dict[str, list[str]] = {}
+    for t in sorted(ctx.baseline.schedule.workflow_steps, key=lambda t: t.sequence_order):
         wf_steps.setdefault(t.workflow_id, set()).add(t.step_id)
+        wf_order.setdefault(t.workflow_id, []).append(t.step_id)
     # A Projects list row keeps its plan leader even when that engineer does
     # not count in capacity (2026-11-23): any plan engineer with FTE > 0.
     roster_ids = {e.engineer_id for e in roster_of(ctx)} | {
@@ -788,8 +833,11 @@ def to_engine_request(
             )
         if category_workflow[r.category] != wf:
             raise invalid_import(f"{where}: category {r.category} does not fit hub {r.hub}")
-        if r.stage_step_id is not None and not r.stage_step_id.startswith(wf + "-"):
-            raise invalid_import(f"{where}: stage {r.stage_step_id} is not a step of {wf}")
+        stage = file_stage(r, wf, wf_order, plan_by_id)
+        # Agrees with `scheduling.plan_import` (a stage must be a step of the
+        # workflow): a project-only `PS-<n>` never reaches a file project.
+        if stage is not None and stage not in wf_steps.get(wf, set()):
+            raise invalid_import(f"{where}: stage {stage} is not a step of {wf}")
         if set(r.step_weeks) != wf_steps.get(wf, set()):
             raise invalid_import(f"{where}: step_weeks must give every step of {wf}")
         if r.matched_project_id is not None:
@@ -832,7 +880,7 @@ def to_engine_request(
                     rank=None if r.rank is None else min(r.rank + 1, 9999),
                     file_row=r.file_row,
                     leader=leader,
-                    current_step_id=r.stage_step_id,
+                    current_step_id=stage,
                     step_weeks=tuple(sorted(r.step_weeks.items())),
                     certification_testing_required=r.certification_testing_required,
                     replaces_project_id=(

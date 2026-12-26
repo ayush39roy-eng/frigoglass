@@ -361,6 +361,13 @@ async def test_builder_passes_the_table_and_default_inputs_stay_byte_identical(
         # P66 (ADR 0075 R66-4): `leader_team` too (no team = as before).
         assert project.get("leader_team") in ((), [], None)
         project.pop("leader_team", None)
+        # P68 / P69 (ADR 0077 / 0078): helpers, keep_first, project-only
+        # steps and the row order are omitted when unset.
+        for key in ("step_helpers", "extra_steps", "step_order"):
+            assert project.get(key) in ((), [], None)
+            project.pop(key, None)
+        assert project.get("keep_first") in (False, None)
+        project.pop("keep_first", None)
         # P53 (R53-2b): `actual_end_week` is omitted from the canonical form at None.
         if project.get("actual_end_week") is None:
             project.pop("actual_end_week", None)

@@ -32,6 +32,16 @@ import { canonicalScoringTags } from '@/lib/scoring-tags';
 import { ApiError } from '@/lib/api/client';
 import { apiErrorMessage } from '@/lib/api/error-messages';
 import { LEADER_TEAM_COPY, isLeaderTeamError, sameLeaderIds, servedLeaderIds } from '@/lib/leader-team';
+import { useProjectSteps } from '@/lib/api/project-steps';
+import {
+  STEP_HELPER_COPY,
+  draftsFromServed,
+  draftsToWrite,
+  helperDraftsChanged,
+  isStepHelperError,
+  servedStepHelpers,
+  type StepHelperDraft,
+} from '@/lib/step-helpers';
 import { useCategoriesForHub, type Hub } from '@/lib/api/reference';
 import { useCategoryCatalogSnapshot } from '@/lib/category-catalog';
 import { hubPickerLabel } from '@/lib/hub-labels';
@@ -51,9 +61,11 @@ import {
 } from '@/types/enums';
 
 import { useEngineerOptions } from '../hooks/use-registration';
+import { useAllActiveEngineers } from '../hooks/use-all-engineers';
 import type { ProjectCreateRequest, ProjectRead } from '../api/types';
 import { BandRankField } from './band-rank-field';
 import { LeadersField } from './leaders-field';
+import { StepHelpersField } from './step-helpers-field';
 import { FormSubmitError } from './form-submit-error';
 import {
   missingRequiredFields,
@@ -264,6 +276,23 @@ export function ProjectForm({
   // set tag's dimension with 5 — nothing about the score is decided here.
   const initialTags = React.useMemo(() => canonicalScoringTags(project?.scoring_tags ?? []), [project?.scoring_tags]);
   const [scoringTags, setScoringTags] = React.useState<ScoringTag[]>(initialTags);
+  // P68 (ADR 0077, R68-3): the step helpers, edited on an existing project only
+  // (a new project has no steps yet). Sent as the FULL list when changed.
+  const editingProject = mode === 'edit' && project !== null;
+  const [initialHelpers] = React.useState(() => servedStepHelpers(project ?? {}));
+  const [helperDrafts, setHelperDrafts] = React.useState<StepHelperDraft[]>(() => draftsFromServed(project?.step_helpers));
+  const [helpersIncomplete, setHelpersIncomplete] = React.useState(false);
+  const helpersChanged = editingProject && helperDraftsChanged(helperDrafts, initialHelpers);
+  const stepsQuery = useProjectSteps(project?.id, editingProject);
+  const designSteps = React.useMemo(
+    () =>
+      stepsQuery.data?.steps
+        .filter((s) => s.kind === 'design')
+        .sort((a, b) => a.sequence_order - b.sequence_order)
+        .map((s) => ({ step_id: s.step_id, name: s.name })),
+    [stepsQuery.data],
+  );
+  const allEngineersQuery = useAllActiveEngineers(editingProject);
 
   // P29: the served `leader_is_provisional` describes the SAVED leader only, so
   // the badge goes as soon as the team changes (the server clears it on save).
@@ -342,7 +371,8 @@ export function ProjectForm({
     priority !== (project?.priority ?? NONE) ||
     carryOver !== (project?.carry_over ?? false) ||
     certificationTesting !== (project?.certification_testing_required ?? true) ||
-    scoringTags.join('|') !== initialTags.join('|');
+    scoringTags.join('|') !== initialTags.join('|') ||
+    helpersChanged;
   React.useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
@@ -405,6 +435,18 @@ export function ProjectForm({
   const leaderServerError =
     leaderRejected !== null && leaderRejected.at === leaderIds.join('|') ? leaderRejected.message : undefined;
 
+  // P68 (R68-2): a 422 `HELPER_*` lands on the Step helpers field while the
+  // rows are still the ones the server refused.
+  const helpersKey = JSON.stringify(helperDrafts.map((d) => [d.stepId, d.engineerId, d.amount, d.unit]));
+  const [helperRejected, setHelperRejected] = React.useState<{ message: string; at: string } | null>(null);
+  const helperServerError =
+    helperRejected !== null && helperRejected.at === helpersKey ? helperRejected.message : undefined;
+  const focusHelpers = (): void => {
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>('[data-testid="step-helpers-field"] select, [data-testid="step-helpers-field"] input')?.focus(),
+    );
+  };
+
   const effortError = (field: EffortField): string | undefined =>
     effortRejected?.field === field && effortRejected.at === normaliseText(watched[field]).trim()
       ? effortRejected.message
@@ -415,6 +457,8 @@ export function ProjectForm({
     setEffortRejected(null);
     setStartWeekRejected(null);
     setLeaderRejected(null);
+    setHelperRejected(null);
+    setHelpersIncomplete(false);
     if (!effectiveHubId) {
       setSubmitError('Hub is required.');
       return;
@@ -447,6 +491,17 @@ export function ProjectForm({
       lab_effort_weeks: parseOptionalNumber(values.lab_effort_weeks) ?? null,
       scoring_tags: [...scoringTags],
     };
+    if (helpersChanged) {
+      // P68 (R68-3): the whole list; every rule is the server's (422 HELPER_*).
+      const helperList = draftsToWrite(helperDrafts);
+      if (helperList === null) {
+        setHelpersIncomplete(true);
+        setSubmitError('Nothing was saved. Check the step helpers marked below.');
+        focusHelpers();
+        return;
+      }
+      body.step_helpers = helperList;
+    }
     if (mode === 'create') {
       // P23 / P56: the client mirror of the gate fields — empty since P56, so
       // only Name (schema) and Hub (above) block a submit.
@@ -480,6 +535,11 @@ export function ProjectForm({
         setLeaderRejected({ message: apiErrorMessage(err, LEADER_TEAM_COPY.help), at: leaderIds.join('|') });
         setSubmitError('Nothing was saved. Check the leaders marked below.');
         requestAnimationFrame(() => document.getElementById('reg-leader')?.focus());
+      } else if (err instanceof ApiError && isStepHelperError(err.code)) {
+        // P68 (R68-1 / R68-2): range, duplicate, limit, design step, unknown / inactive / leader.
+        setHelperRejected({ message: apiErrorMessage(err, STEP_HELPER_COPY.hint), at: helpersKey });
+        setSubmitError('Nothing was saved. Check the step helpers marked below.');
+        focusHelpers();
       } else if (startWeekErrorFromApi(err) !== null && requiredFieldErrorsFromApi(err) === null) {
         // ADR 0065 §3: a started status needs its start week (server's message).
         setStartWeekRejected({ message: startWeekErrorFromApi(err) ?? '', at: normaliseText(values.actual_start_week).trim() });
@@ -674,7 +734,7 @@ export function ProjectForm({
                   ))}
                 </SelectContent>
               </Select>
-              {/* P54 (ADR 0064 R3): the served rank inside the band, editable like the board. */}
+              {/* P54 (ADR 0064 R3) / P67 (ADR 0076): the served continuous rank, editable like the board. */}
               <BandRankField
                 mode={mode}
                 savedPriority={project?.priority ?? null}
@@ -682,11 +742,8 @@ export function ProjectForm({
                 projectId={project?.id ?? null}
                 projectName={project?.name ?? ''}
                 status={project?.status ?? null}
-                rank={project?.hub_rank ?? null}
-                size={project?.hub_band_size ?? null}
+                ranks={project ?? null}
                 hub={hubs.find((h) => h.id === project?.hub_id)?.name ?? null}
-                globalRank={project?.band_rank ?? null}
-                globalSize={project?.band_size ?? null}
                 host={moveHost}
                 canMove={canMovePriority}
               />
@@ -744,6 +801,22 @@ export function ProjectForm({
         </fieldset>
 
         {registerSection}
+
+        {/* P68 (ADR 0077): extra engineers on a design step; edit mode only. */}
+        {editingProject ? (
+          <StepHelpersField
+            id="reg-step-helpers"
+            value={helperDrafts}
+            onChange={setHelperDrafts}
+            steps={designSteps}
+            stepsError={stepsQuery.isError}
+            engineers={allEngineersQuery.data}
+            leaderIds={leaderIds}
+            served={project?.step_helpers ?? []}
+            error={helperServerError}
+            incomplete={helpersIncomplete && draftsToWrite(helperDrafts) === null}
+          />
+        ) : null}
 
         {/* P27 (ADR 0038): own section, same separation as Planning / Financial. */}
         <div className="border-t border-border pt-5">

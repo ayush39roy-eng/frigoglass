@@ -87,6 +87,9 @@ export interface WorkspaceStage {
   assigned_engineer_name: string | null;
   assigned_chamber_code: string | null;
   overrun_weeks: number | null;
+  /** P69 (ADR 0078): a project-only step (`PS-<n>`); `sequence_order` is then
+   *  the project's row order. Served. */
+  is_project_step?: boolean;
 }
 
 export interface WorkspacePriorityScore {

@@ -45,6 +45,8 @@ export interface PriorityBoardCard {
   /** True ⇒ pinned to P1, not draggable out (ADR 0018 §4). */
   hard_gated: boolean;
   is_vip: boolean;
+  /** P68 (ADR 0077, R68-8): more than one resource, scheduled first like a VIP. Served. */
+  multi_resource?: boolean;
   projected_end_week: number | null;
   within_year: boolean | null;
   health: ServedHealth | null;
@@ -58,6 +60,19 @@ export interface PriorityBoardCard {
   hub_rank: number | null;
   /** P60: the number of ranked projects of this hub in the band; null with no hub rank. */
   hub_band_size: number | null;
+  /** P67 (ADR 0076 R67-2): read-only, derived. The rank number running on
+   *  across the bands P1, P2, P3, P4, Q (full band, every hub): if P1's last is
+   *  32, P2's first is 33. Null exactly when `band_rank` is null. Shown in place
+   *  of `band_rank` everywhere (the global number, on hover). */
+  overall_rank: number | null;
+  /** P67 (R67-4): this band's range in overall numbers ("P2 ranks are 33–60"). */
+  overall_rank_first: number | null;
+  overall_rank_last: number | null;
+  /** P67 (R67-3): the same inside the project's hub, shown in place of `hub_rank`. */
+  hub_overall_rank: number | null;
+  /** P67 (R67-4): the hub's range in its band, in hub overall numbers. */
+  hub_overall_rank_first: number | null;
+  hub_overall_rank_last: number | null;
   /** P36 (R36-2): frozen projects schedule first whatever their board position (dates locked). */
   frozen: boolean;
   /** P42 (API_CONTRACT_P42 §2): the stored flags; null when not in the active run. */

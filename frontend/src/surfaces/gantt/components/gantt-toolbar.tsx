@@ -29,6 +29,7 @@ import {
 import type { GanttFacets, GanttSort } from '../api/types';
 import { SEARCH_MAX_LENGTH, type GanttFilterState } from '../lib/gantt-filters';
 import { stepColor } from '../lib/step-colors';
+import { isProjectStepId, PROJECT_STEP_COPY } from '@/lib/project-steps';
 
 /**
  * The Timeline toolbar. P40-T01 (owner ask 2026-11-17): ONE compact row —
@@ -183,7 +184,8 @@ export function GanttFilterBar({
             onChange={(v) => set('currentStep', v)}
             options={facets.steps.map((s) => ({
               value: s.code,
-              label: `${s.code} · ${s.name}`,
+              // P69 (ADR 0078): the facets serve only the id; a `PS-<n>` id is a project-only step.
+              label: isProjectStepId(s.code) ? `${s.code} · ${s.name} (${PROJECT_STEP_COPY.tag.toLowerCase()})` : `${s.code} · ${s.name}`,
               icon: <StepSwatch code={s.code} />,
             }))}
             summarize={(sel) => (sel.length === 1 ? (sel[0]?.value ?? '') : `${String(sel.length)} steps`)}

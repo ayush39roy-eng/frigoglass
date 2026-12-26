@@ -89,6 +89,8 @@ def test_canonical_asdict_omits_none_band_rank_and_keeps_a_set_one() -> None:
         del project["step_pins"]  # P40 (R40-12): omitted when empty
         del project["actual_end_week"]  # P53 (R53-2b): omitted when None
         del project["leader_team"]  # P66 (ADR 0075): omitted when empty
+        for key in ("step_helpers", "keep_first", "extra_steps", "step_order"):
+            del project[key]  # P68 / P69 (ADR 0077 / 0078): omitted at defaults
     for eng in raw["engineers"]:
         del eng["inactive_weeks"]  # P65 (ADR 0074): omitted when empty
     for lt in raw["lead_times"]:

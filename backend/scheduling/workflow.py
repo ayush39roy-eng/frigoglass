@@ -46,14 +46,27 @@ from fractions import Fraction
 from typing import Any
 
 from scheduling.leaders import team_fte, validate_leader_team
+from scheduling.project_steps import project_workflow, table_lead_weeks
+from scheduling.step_helpers import (
+    HELPER_IGNORED_FIXED,
+    HelperPlan,
+    booked_leader_ids,
+    classify_helpers,
+    helper_span,
+    sorted_helpers,
+    validate_step_helpers,
+)
 from scheduling.types import (
     PROGRESS_STATUSES,
     STEP_KINDS,
     CategoryInput,
+    EngineerInput,
     LeadTime,
     ProjectInput,
     ScheduleInput,
     ScheduleOutput,
+    StepHelperInput,
+    StepHelperWarning,
     StepPinInput,
     StepProgressInput,
     StepSchedule,
@@ -625,6 +638,16 @@ class StepPlan:
     # the started steps that pass it. False / None on every other step.
     passed: bool = False
     passed_marker_week: int | None = None
+    # ADR 0077 (R68-4 / R68-5 as ruled): the step's usable helpers (helper
+    # order) and the warnings for the rest, set only on a design step of a
+    # non-frozen project that is placed by a search or as an In Progress /
+    # Blocked tail with work left (not skipped, passed, Done, pinned or held)
+    # and only when the plan is analysed with the run's helper context. With
+    # usable helpers, `span` (Not Started) / `remaining_span` (tail) is the
+    # R68-5 `D` over them. A frozen or pinned step with work lists every
+    # helper as `helper_ignored_fixed`. Empty on every other step.
+    helpers: tuple[HelperPlan, ...] = ()
+    helper_warnings: tuple[StepHelperWarning, ...] = ()
 
     @property
     def anchored(self) -> bool:
@@ -655,6 +678,10 @@ class ProjectPlan:
     # step of a non-frozen project it is ignored. A Blocked hold still wins:
     # see `pinned_step_ids`. Empty for every project without pins.
     pins: Mapping[str, tuple[int, int]] = field(default_factory=dict)
+    # ADR 0077 (R68-5): the exact leader rate `F` the helper spans use (the
+    # single leader's FTE or the team's summed rate), set only when some step
+    # has usable helpers (`StepPlan.helpers`).
+    leader_rate: Fraction | None = None
 
     @property
     def pinned_step_ids(self) -> frozenset[str]:
@@ -844,8 +871,15 @@ def validate_schedulable_project(
             f"workflow {category_workflow[project.category]!r}, not the project's "  # type: ignore[index]
             f"{project.workflow_id!r}"
         )
-    validate_step_timing(project, wf, horizon_weeks=horizon_weeks)
-    validate_step_pins(project, wf, horizon_weeks=horizon_weeks)
+    # ADR 0078 (R69-6 as ruled): timing, pins and helpers name the project's
+    # own steps. An invalid project DAG is that project's `data_error`
+    # (`analyse_project`), never a run-wide error, so ids are checked here
+    # against the (possibly lenient) project workflow.
+    own_wf, _dag_error = project_workflow(project, wf)
+    validate_step_timing(project, own_wf, horizon_weeks=horizon_weeks)
+    validate_step_pins(project, own_wf, horizon_weeks=horizon_weeks)
+    # ADR 0077 (R68-1 / R68-2): the helpers' shape.
+    validate_step_helpers(project, own_wf)
 
 
 def validate_step_timing(project: ProjectInput, workflow: Workflow, *, horizon_weeks: int) -> None:
@@ -1227,6 +1261,21 @@ def canonical_schedule_input_asdict(schedule_input: ScheduleInput) -> dict[str, 
         # field existed.
         if "leader_team" in project and not project["leader_team"]:
             del project["leader_team"]
+        # P68 / P69 (ADR 0077 / 0078, I73(g) / I74(e)): helpers, keep_first,
+        # project-only steps and the row order only when set; set helpers in
+        # helper order.
+        for key in ("step_helpers", "extra_steps", "step_order"):
+            if key in project and not project[key]:
+                del project[key]
+        if project.get("keep_first") is False:
+            del project["keep_first"]
+        if "step_helpers" in project:
+            project["step_helpers"] = tuple(
+                sorted(
+                    project["step_helpers"],
+                    key=lambda r: (str(r["step_id"]), str(r["engineer_id"]), repr(r["help_days"])),
+                )
+            )
         # P40 (ADR 0054, R40-12, I48(a)): a project without pins serialises
         # exactly as before the field existed; set pins are sorted by step id.
         if "step_pins" in project:
@@ -1306,6 +1355,13 @@ def canonical_schedule_output_asdict(schedule_output: ScheduleOutput) -> dict[st
                 del step["leader_team"]
             if step.get("no_leader") is False:
                 del step["no_leader"]
+            # P68 (ADR 0077, R68-9): a row without helpers serialises as before.
+            for key in ("helpers", "helper_warnings"):
+                if key in step and step[key] is None:
+                    del step[key]
+        # P68 (ADR 0077, R68-8): a project that is not multi-resource.
+        if outcome.get("multi_resource") is False:
+            del outcome["multi_resource"]
     return data
 
 
@@ -1327,6 +1383,8 @@ def analyse_project(
     lead_time_table: Mapping[tuple[str, str, str], int],
     *,
     leader_fte: float | Fraction | None = None,
+    current_week: int | None = None,
+    engineers_by_id: Mapping[str, EngineerInput] | None = None,
 ) -> ProjectPlan:
     """Build the `ProjectPlan`: durations, skips, normalised progress, `remaining`,
     the FTE-stretched `span` / `remaining_span` (ADR 0032), the Blocked hold
@@ -1343,10 +1401,25 @@ def analyse_project(
     any design step still has work to place; otherwise the FTE is irrelevant.
     ADR 0075 (R66-5): for a leader team it is the team's summed rate `F`, an
     exact `Fraction` (`leader_fte_of`), so a design step spans `ceil(d / F)`.
+
+    ADR 0078 (R69-5 / R69-6 as ruled): `workflow` is the project's workflow
+    template; a project with `extra_steps` is analysed on its own workflow
+    (`project_steps.project_workflow`: the project DAG and row order). An
+    invalid project DAG is a `data_error` for this project only. A
+    project-only step's length is its `StepTimingInput.lead_weeks` (the
+    lead-time table is never read for it, I74(c)); a missing one is a
+    `data_error`.
+
+    ADR 0077 (R68-4 / R68-5 as ruled): with `current_week` and
+    `engineers_by_id` given (the run's helper context), the project's
+    `step_helpers` are classified per step (`StepPlan.helpers` /
+    `helper_warnings`) and a step with usable helpers spans the R68-5 `D`.
+    Without that context (or with no helper) nothing changes.
     """
 
+    workflow, dag_error = project_workflow(project, workflow)
     progress_by_step: dict[str, StepProgressInput] = {}
-    errors: list[str] = []
+    errors: list[str] = [dag_error] if dag_error is not None else []
     for pr in sorted(project.step_progress, key=lambda r: r.step_id):
         if pr.step_id not in workflow.steps_by_id:
             errors.append(f"progress row for unknown step {pr.step_id!r}")
@@ -1433,9 +1506,24 @@ def analyse_project(
             return effort, remaining
         return fte_span(effort, stretch_fte), fte_span(remaining, stretch_fte)
 
+    def table_lead(step: WorkflowStepTemplate) -> int:
+        """The table value behind `lead_weeks ?? table` (R33-1). ADR 0078
+        (I74(c)): never read for a project-only step, whose own `lead_weeks`
+        is always set (a missing one is reported as a data error)."""
+
+        weeks = table_lead_weeks(project, step.step_id, lead_time_table)
+        if weeks is not None:
+            return weeks
+        row = timing_by_step.get(step.step_id)
+        if row is None or row.lead_weeks is None:
+            if dag_error is None:
+                errors.append(f"project-only step {step.step_id!r} has no lead_weeks")
+            return 0
+        return row.lead_weeks
+
     plans: dict[str, StepPlan] = {}
     for step in workflow.steps:
-        lead = lead_time_table[(project.workflow_id, project.category, step.step_id)]  # type: ignore[index]
+        lead = table_lead(step)
         # ADR 0041 R5: the one skip predicate — skipped ⟺ eff == 0.
         duration = effective_duration(step, lead)
         skipped = duration == 0
@@ -1573,7 +1661,7 @@ def analyse_project(
         # complete for callers that still want durations (progress_pct etc.).
         for step in workflow.steps:
             if step.step_id not in plans:
-                lead = lead_time_table[(project.workflow_id, project.category, step.step_id)]  # type: ignore[index]
+                lead = table_lead(step)
                 duration = effective_duration(step, lead)
                 span, remaining_span = spans(step.kind, duration, duration)
                 plans[step.step_id] = StepPlan(
@@ -1610,6 +1698,25 @@ def analyse_project(
     # Skipped steps are rendered as skipped regardless of the hold; a passed
     # step is rendered as passed (R63-2: it books nothing either way).
     held = {sid for sid in held if not plans[sid].skipped and not plans[sid].passed}
+    pins = _applicable_pins(project, workflow, plans) if project.step_pins else {}
+
+    rate: Fraction | None = None
+    if (
+        project.step_helpers
+        and data_error is None
+        and current_week is not None
+        and engineers_by_id is not None
+    ):
+        rate = _apply_step_helpers(
+            project,
+            workflow,
+            plans,
+            held=frozenset(held),
+            pinned=frozenset(pins) - frozenset(held),
+            stretch_fte=stretch_fte,
+            current_week=current_week,
+            engineers_by_id=engineers_by_id,
+        )
 
     return ProjectPlan(
         project=project,
@@ -1619,8 +1726,86 @@ def analyse_project(
         progress_tracked=tracked,
         blocked=blocked,
         held_step_ids=frozenset(held),
-        pins=_applicable_pins(project, workflow, plans) if project.step_pins else {},
+        pins=pins,
+        leader_rate=rate,
     )
+
+
+def _apply_step_helpers(
+    project: ProjectInput,
+    workflow: Workflow,
+    plans: dict[str, StepPlan],
+    *,
+    held: frozenset[str],
+    pinned: frozenset[str],
+    stretch_fte: float | Fraction | None,
+    current_week: int,
+    engineers_by_id: Mapping[str, EngineerInput],
+) -> Fraction | None:
+    """ADR 0077 (R68-4 / R68-5 / R68-7 as ruled), in place on `plans`: per
+    design step with helpers, the usable helpers and the warnings, and the
+    R68-5 span. Returns the leader rate `F` when some step got a usable
+    helper, else None.
+
+    - Frozen project, or a pinned step, with work (`eff > 0`): every helper is
+      `helper_ignored_fixed`; nothing changes.
+    - Skipped, passed, Done, held, a tail with nothing left, or no valid
+      leader rate (no_leader / data_error): nothing.
+    - Otherwise R68-4 at the step's plan-time earliest start (Not Started:
+      `max(cw, floor)`; tail: `max(cw, actual_start)`; the walk re-checks at
+      the real earliest start), and `span` / `remaining_span` = R68-5 `D`
+      over the usable helpers (`ceil(d / F)` when none is usable)."""
+
+    by_step: dict[str, list[StepHelperInput]] = {}
+    for h in sorted_helpers(project.step_helpers):
+        by_step.setdefault(h.step_id, []).append(h)
+    rate = (
+        None
+        if stretch_fte is None
+        else (stretch_fte if isinstance(stretch_fte, Fraction) else Fraction(str(stretch_fte)))
+    )
+    leader_ids = booked_leader_ids(project, engineers_by_id)
+    used_rate = False
+    for sid in workflow.walk_order:
+        helpers = by_step.get(sid)
+        sp = plans.get(sid)
+        if not helpers or sp is None or sp.step.kind != "design" or sp.skipped or sp.passed:
+            continue
+        if project.frozen or sid in pinned:
+            plans[sid] = dataclasses.replace(
+                sp,
+                helper_warnings=tuple(
+                    StepHelperWarning(h.engineer_id, HELPER_IGNORED_FIXED) for h in helpers
+                ),
+            )
+            continue
+        if sid in held or sp.status == STATUS_DONE or rate is None:
+            continue
+        tail = sp.status in (STATUS_IN_PROGRESS, STATUS_BLOCKED)
+        effort = sp.remaining if tail else sp.duration
+        if effort <= 0:
+            continue
+        floor = (sp.actual_start_week if tail else sp.start_not_before_week) or current_week
+        usable, warnings = classify_helpers(
+            helpers,
+            status=sp.status,
+            actual_start_week=sp.actual_start_week,
+            current_week=current_week,
+            earliest_start=max(current_week, floor),
+            engineers_by_id=engineers_by_id,
+            leader_ids=leader_ids,
+        )
+        span = helper_span(effort, rate, usable)
+        used_rate |= bool(usable)
+        if tail:
+            plans[sid] = dataclasses.replace(
+                sp, helpers=usable, helper_warnings=warnings, remaining_span=span
+            )
+        else:
+            plans[sid] = dataclasses.replace(
+                sp, helpers=usable, helper_warnings=warnings, span=span, remaining_span=span
+            )
+    return rate if used_rate else None
 
 
 def signed_gap_weeks(row: StepTimingInput | None) -> int:

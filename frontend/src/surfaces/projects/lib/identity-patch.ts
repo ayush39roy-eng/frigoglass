@@ -9,7 +9,7 @@
  * margin) may be in the body: nothing here logs or prints them.
  */
 
-import { withServedLeaderIds } from '@/lib/leader-team';
+import { withServedEditFields } from '@/lib/step-helpers';
 import type { ProjectCreateRequest, ProjectRead, ProjectUpdateRequest } from '@/surfaces/registration/api/types';
 
 /** Saved in the register batch by the popup, never in its PATCH. P66 (ADR
@@ -28,7 +28,14 @@ const SKIP = new Set<string>(REGISTER_BATCH_KEYS);
 
 function same(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+    // P68: a list of objects (step helpers) compares by value, in order (both
+    // sides are in the served order).
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((v, i) => (typeof v === 'object' && v !== null ? JSON.stringify(v) === JSON.stringify(b[i]) : v === b[i]))
+    );
   }
   // A textarea turns CRLF into LF; empty and unset are the same "unset".
   const norm = (v: unknown): unknown => {
@@ -49,8 +56,9 @@ export function identityChanges(
   skipRegisterKeys = true,
 ): ProjectUpdateRequest {
   const out: Record<string, unknown> = {};
-  // P66: the served team as `leader_engineer_ids`, so an unchanged team is not sent.
-  const served = withServedLeaderIds(project) as unknown as Record<string, unknown>;
+  // P66 / P68: the served team as `leader_engineer_ids` and the served helpers
+  // as `step_helpers` (write shape), so an unchanged list is not sent.
+  const served = withServedEditFields(project) as unknown as Record<string, unknown>;
   for (const [key, value] of Object.entries(body)) {
     if ((skipRegisterKeys && SKIP.has(key)) || value === undefined) continue;
     if (!same(value, served[key])) out[key] = value;

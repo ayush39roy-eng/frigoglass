@@ -41,6 +41,7 @@ from models.project import canonical_tags
 from schemas.category import CategoryCode, CategoryCodeOut
 from schemas.edit_conflict import EditBase
 from schemas.project_leaders import LEADER_IDS_PAYLOAD_CAP, LeaderRef
+from schemas.step_helpers import STEP_HELPERS_PAYLOAD_CAP, StepHelperRead, StepHelperWrite
 
 
 def _distinct_tags(tags: list[ScoringTag]) -> list[ScoringTag]:
@@ -114,6 +115,13 @@ class ProjectCreateRequest(BaseModel):
     leader_engineer_ids: list[uuid.UUID] | None = Field(
         default=None, max_length=LEADER_IDS_PAYLOAD_CAP
     )
+    #: P68 (ADR 0077 R68-1 … R68-3): helpers on design steps of the new
+    #: project. 422 `HELPER_AMOUNT_RANGE`, `HELPER_DUPLICATE`, `HELPER_LIMIT`,
+    #: `HELPER_STEP_NOT_DESIGN`, `UNKNOWN_HELPER`, `HELPER_INACTIVE`,
+    #: `HELPER_IS_LEADER`; `null` is 422 `NULL_NOT_ALLOWED`.
+    step_helpers: list[StepHelperWrite] | None = Field(
+        default=None, max_length=STEP_HELPERS_PAYLOAD_CAP
+    )
     #: P33-T07 (ADR 0047): a `categories.code`; existence and the hub's
     #: workflow are checked against the table by the router (contract B3).
     category: CategoryCode | None = None
@@ -184,6 +192,13 @@ class ProjectUpdateRequest(BaseModel):
     #: means a team of exactly that engineer.
     leader_engineer_ids: list[uuid.UUID] | None = Field(
         default=None, max_length=LEADER_IDS_PAYLOAD_CAP
+    )
+    #: P68 (ADR 0077 R68-3): the FULL new helper list (`[]` = none; `null`
+    #: is 422 `NULL_NOT_ALLOWED`). Same checks as on create; `base` field
+    #: name `step_helpers` (ADR 0059, compared as a set of
+    #: `{step_id, engineer_id, amount, unit}`).
+    step_helpers: list[StepHelperWrite] | None = Field(
+        default=None, max_length=STEP_HELPERS_PAYLOAD_CAP
     )
     #: P33-T07 (ADR 0047): a `categories.code`; existence and the hub's
     #: workflow are checked against the table by the router (contract B3).
@@ -316,6 +331,53 @@ class ProjectRead(BaseModel):
     #: Read-only. The number of that hub's ranked projects in the band (the
     #: `n` of `hub_rank`); null exactly when `band_rank` is null.
     hub_band_size: int | None = None
+    # --- P67 (ADR 0076): continuous rank numbers, derived, never stored -----
+    #: Read-only. The rank number running on across the bands P1, P2, P3,
+    #: P4, Q (R67-2): `band_rank` + the ranked projects of every higher band
+    #: (full band, every hub; never hub-scoped). Null exactly when
+    #: `band_rank` is null.
+    overall_rank: int | None = None
+    #: Read-only. The project's band's range in overall numbers (R67-4),
+    #: e.g. 33 and 60 for "P2 ranks are 33–60"; null when unranked.
+    overall_rank_first: int | None = None
+    overall_rank_last: int | None = None
+    #: Read-only. The same within the project's hub (R67-3): `hub_rank` + the
+    #: same hub's ranked projects of every higher band; null when unranked.
+    hub_overall_rank: int | None = None
+    #: Read-only. The hub's range in its band in hub overall numbers (R67-4).
+    hub_overall_rank_first: int | None = None
+    hub_overall_rank_last: int | None = None
+    # --- P68 (ADR 0077) -------------------------------------------------------
+    #: The project's step helpers (R68-1), by (step_id, engineer_id).
+    step_helpers: list[StepHelperRead] = Field(default_factory=list)
+    #: R68-8 as ruled: the project schedules first ("Multi-resource"): from
+    #: the active run's outcome, else the engine's function on the live
+    #: input (`services.multi_resource`).
+    multi_resource: bool = False
+
+    @field_validator("step_helpers", mode="before")
+    @classmethod
+    def _helpers_from_rows(cls, value: object) -> object:
+        """`Project.step_helpers` stores days; serve the typed amount too."""
+
+        if not isinstance(value, list):
+            return value
+        out: list[object] = []
+        for h in value:
+            if isinstance(h, dict) and "amount" not in h and "help_days" in h:
+                days = int(h["help_days"])
+                out.append({**h, "amount": days // 5 if h.get("unit") == "weeks" else days})
+            else:
+                out.append(h)
+        return out
+
+    @field_validator("multi_resource", mode="before")
+    @classmethod
+    def _no_outcome_is_false(cls, value: object) -> object:
+        """`Project.multi_resource` is None without an active-run outcome;
+        the routers then fill the live value (`services.multi_resource`)."""
+
+        return False if value is None else value
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -438,6 +500,18 @@ class BandRankPreviewRequest(BaseModel):
     #: `hub_rank` (422 `RANK_AND_HUB_RANK`); not with an anchor (422
     #: `ANCHOR_AND_RANK`); below 1 is 422 `BAD_RANK`. Strict JSON integer.
     hub_rank: int | None = Field(default=None, strict=True)
+    #: P67 (ADR 0076 R67-6): the target as the continuous overall number
+    #: (`overall_rank`), converted server-side to the in-band `to_rank`. It
+    #: must lie in the project's own band range (`overall_rank_first` ..
+    #: `overall_rank_last`), else 422 `RANK_OUTSIDE_BAND` naming the range.
+    #: Exactly one of the four rank fields (422 `RANK_AND_HUB_RANK`); not
+    #: with an anchor (422 `ANCHOR_AND_RANK`). Strict JSON integer.
+    to_overall_rank: int | None = Field(default=None, strict=True)
+    #: P67 (ADR 0076 R67-6): the same as the hub overall number
+    #: (`hub_overall_rank`), converted to the in-band `hub_rank`; outside
+    #: `hub_overall_rank_first` .. `hub_overall_rank_last` is 422
+    #: `RANK_OUTSIDE_BAND`.
+    to_hub_overall_rank: int | None = Field(default=None, strict=True)
     #: ADR 0069: on the preview it is ignored (a preview writes nothing); on
     #: `BandRankMoveRequest` (which inherits it) `true` writes the re-rank but
     #: applies NO run (`recalc_status: "deferred"`). Default `false`.
@@ -575,6 +649,10 @@ class PriorityMoveResponse(BaseModel):
     #: current ones when `unchanged`).
     band_rank: int | None = None
     hub_rank: int | None = None
+    #: P67 (ADR 0076), band-rank moves only: the same two as continuous
+    #: overall numbers (`overall_rank` / `hub_overall_rank` after the move).
+    overall_rank: int | None = None
+    hub_overall_rank: int | None = None
 
 
 # --- P35: Projects register batch save (`POST /projects/register-edits`) -----------
@@ -759,6 +837,8 @@ class RegisterStepRead(BaseModel):
     #: needs only the project condition.
     excludable: bool
     is_current: bool
+    #: P69 (ADR 0078): a project-only step (`PS-<n>`).
+    is_project_step: bool = False
 
 
 class RegisterStepsRead(BaseModel):

@@ -304,6 +304,10 @@ class ProjectFilterRow(BaseModel):
     priority_applicable: bool = True
     #: P12 (docs/API_CONTRACT_P12.md §5/§6): pinned as VIP (ADR 0022).
     is_vip: bool
+    #: P68 (ADR 0077 R68-8 as ruled): schedules first ("Multi-resource"):
+    #: the active run's outcome, else the engine's function on the live
+    #: input.
+    multi_resource: bool = False
     #: P12 (ADR 0021 §4), from `services.tracking.tracking_status_for`.
     tracking_status: Literal["live", "due", "overdue", "idle"]
     # --- P13 (ADR 0025, docs/API_CONTRACT_P13.md §3): register columns. All
@@ -381,6 +385,22 @@ class ProjectFilterRow(BaseModel):
     #: Not hub-scoped (the same values as `ProjectRead`).
     hub_rank: int | None = None
     hub_band_size: int | None = None
+    # --- P67 (ADR 0076): continuous rank numbers, derived, never stored -----
+    #: The rank number running on across the bands P1, P2, P3,
+    #: P4, Q (R67-2): `band_rank` + the ranked projects of every higher band
+    #: (full band, every hub; never hub-scoped). Null exactly when
+    #: `band_rank` is null.
+    overall_rank: int | None = None
+    #: The project's band's range in overall numbers (R67-4),
+    #: e.g. 33 and 60 for "P2 ranks are 33–60"; null when unranked.
+    overall_rank_first: int | None = None
+    overall_rank_last: int | None = None
+    #: The same within the project's hub (R67-3): `hub_rank` + the
+    #: same hub's ranked projects of every higher band; null when unranked.
+    hub_overall_rank: int | None = None
+    #: The hub's range in its band in hub overall numbers (R67-4).
+    hub_overall_rank_first: int | None = None
+    hub_overall_rank_last: int | None = None
 
 
 class ProjectFilterResult(BaseModel):

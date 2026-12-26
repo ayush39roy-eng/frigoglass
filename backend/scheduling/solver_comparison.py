@@ -448,8 +448,14 @@ def compare_solvers(
     # i.e. the non-queue-tier ones (a queue-tier project is not in the model,
     # so it must not inflate the ADR 0040 VIP bonus). With no P4/Q and no
     # queued P3 this is every project, as before P42.
+    # ADR 0077: the key-2 tier from the run's own `multi_resource` flags.
+    multi = {o.project_id: o.multi_resource for o in greedy_output.project_outcomes}
     weight_by_id = objective_weights(
-        p for p in schedule_input.projects if not project_queue_tier(p)
+        (p for p in schedule_input.projects if not project_queue_tier(p)),
+        {
+            p.project_id: p.is_vip or p.keep_first or multi.get(p.project_id, False)
+            for p in schedule_input.projects
+        },
     )
     tail_ids = frozenset(cp_sat_info.tail_project_ids)
 

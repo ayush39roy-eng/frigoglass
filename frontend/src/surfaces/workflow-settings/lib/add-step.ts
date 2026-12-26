@@ -30,8 +30,16 @@ export function stepAddedMessage(name: string, projects: number): string {
   return `Step ${name} added to ${String(projects)} ${projects === 1 ? 'project' : 'projects'}`;
 }
 
+/** The served fields the defaults read. P69 (ADR 0078): a project's own steps
+ *  (`ProjectStepRead`) have them too, so the project dialog shares these. */
+export interface PrecedenceStep {
+  step_id: string;
+  sequence_order: number;
+  predecessor_ids: readonly string[];
+}
+
 /** Steps in the served display order. */
-export function orderedSteps(steps: readonly WorkflowStepSetting[]): WorkflowStepSetting[] {
+export function orderedSteps<T extends PrecedenceStep = WorkflowStepSetting>(steps: readonly T[]): T[] {
   return [...steps].sort((a, b) => a.sequence_order - b.sequence_order);
 }
 
@@ -41,13 +49,13 @@ export function defaultPredecessors(afterId: string): string[] {
 }
 
 /** R64-3 default successors: every step that waits for the "after" step, in display order. */
-export function defaultSuccessors(steps: readonly WorkflowStepSetting[], afterId: string): string[] {
+export function defaultSuccessors(steps: readonly PrecedenceStep[], afterId: string): string[] {
   return orderedSteps(steps)
     .filter((s) => s.predecessor_ids.includes(afterId))
     .map((s) => s.step_id);
 }
 
-function sameSet(a: readonly string[], b: readonly string[]): boolean {
+export function sameSet(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   const set = new Set(a);
   return b.every((x) => set.has(x));
@@ -67,7 +75,7 @@ export interface AddStepForm {
 }
 
 /** Whether the precedence differs from the R64-3 defaults (the I69 warning). */
-export function precedenceIsDefault(steps: readonly WorkflowStepSetting[], form: Pick<AddStepForm, 'afterId' | 'predecessors' | 'successors'>): boolean {
+export function precedenceIsDefault(steps: readonly PrecedenceStep[], form: Pick<AddStepForm, 'afterId' | 'predecessors' | 'successors'>): boolean {
   return (
     sameSet(form.predecessors, defaultPredecessors(form.afterId)) &&
     sameSet(form.successors, defaultSuccessors(steps, form.afterId))

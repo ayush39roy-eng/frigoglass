@@ -94,6 +94,9 @@ export const queryKeys = {
   /** Register popup (2026-11-17): `GET /projects/{id}/register-steps`. Under the
    *  project's detail key, so every `['projects']` invalidation refetches it. */
   projectRegisterSteps: (id: string) => ['projects', 'detail', id, 'register-steps'] as const,
+  /** P69 (ADR 0078): `GET /projects/{id}/steps`, the project's live steps (project-only
+   *  ones included). Under the detail key, so every `['projects']` invalidation refetches it. */
+  projectSteps: (id: string) => ['projects', 'detail', id, 'steps'] as const,
 
   // --- prioritization matrix ---
   priorityMatrix: (params?: {

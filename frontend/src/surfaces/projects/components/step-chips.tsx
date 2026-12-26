@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Check } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { PROJECT_STEP_COPY, stepShortLabel } from '@/lib/project-steps';
 import { WORKFLOW_STEP_STATUS_LABELS, type WorkflowStepStatus } from '@/types/enums';
 
 import type { RegisterStep } from '../api/register-edits';
@@ -131,12 +132,16 @@ function StepChip({
   const nameParts = [`Exclude ${step.step_code} ${step.step_name}`, `${kindLabel.toLowerCase()} step`];
   if (splitZero) nameParts.push('0 weeks after the split');
   if (current) nameParts.push('current step');
+  // P69 (ADR 0078): the served flag — a step added to this project only.
+  const own = step.is_project_step === true;
+  if (own) nameParts.push(PROJECT_STEP_COPY.tag.toLowerCase());
   if (lockedReason !== null) nameParts.push(lockedReason);
-  const title = `${step.step_code} · ${step.step_name} — ${kindLabel} — ${state}${current ? ' — current step' : ''}${
+  const ownText = own ? ` — ${PROJECT_STEP_COPY.tag}` : '';
+  const title = `${step.step_code} · ${step.step_name}${ownText} — ${kindLabel} — ${state}${current ? ' — current step' : ''}${
     disabled ? '' : excluded ? ' — click to include' : ' — click to exclude'
   }`;
 
-  const readTitle = `${step.step_code} · ${step.step_name} — ${kindLabel} — ${state}${current ? ' — current step' : ''}`;
+  const readTitle = `${step.step_code} · ${step.step_name}${ownText} — ${kindLabel} — ${state}${current ? ' — current step' : ''}`;
   const className = cn(
     compact
       ? 'relative flex h-[1.375rem] w-full min-w-0 items-center justify-center gap-px rounded border px-0.5 text-[0.6875rem] leading-none transition-colors'
@@ -152,8 +157,10 @@ function StepChip({
     (readOnly || (disabled && !na)) && 'cursor-default',
     current && (compact ? 'ring-2 ring-inset ring-primary' : 'ring-2 ring-primary ring-offset-1 ring-offset-surface'),
     invalid && 'border-danger ring-2 ring-danger',
+    // P69 (ADR 0078): a project-only step: dashed edge, named in the title.
+    own && !invalid && 'border-dashed',
   );
-  const letter = step.step_code.replace(/^[A-Za-z]+-/, '');
+  const letter = stepShortLabel(step.step_code);
   const body = compact ? (
     <>
       <span className={cn('truncate font-bold', excluded && 'line-through')} aria-hidden="true">
@@ -197,9 +204,10 @@ function StepChip({
         data-state={na ? 'na' : excluded ? 'excluded' : done ? 'done' : 'on'}
         data-current={current ? 'true' : undefined}
         data-changed={changed ? 'true' : undefined}
+        data-project-step={own ? 'true' : undefined}
       >
         {body}
-        <span className="sr-only">{`${step.step_code} ${step.step_name}: ${state}${current ? ', current step' : ''}${changed ? ', unsaved change' : ''}`}</span>
+        <span className="sr-only">{`${step.step_code} ${step.step_name}${own ? ` (${PROJECT_STEP_COPY.tag.toLowerCase()})` : ''}: ${state}${current ? ', current step' : ''}${changed ? ', unsaved change' : ''}`}</span>
       </span>
     );
   }
@@ -218,6 +226,7 @@ function StepChip({
       data-state={na ? 'na' : excluded ? 'excluded' : done ? 'done' : 'on'}
       data-current={current ? 'true' : undefined}
       data-changed={changed ? 'true' : undefined}
+      data-project-step={own ? 'true' : undefined}
       onClick={() => onToggle(step.step_code)}
       className={className}
     >

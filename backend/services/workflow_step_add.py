@@ -62,7 +62,13 @@ from models.audit import AuditLogEntry
 from models.category import Category
 from models.enums import NON_SCHEDULABLE_STATUSES, WorkflowStepKind, WorkflowStepStatus
 from models.project import Project
-from models.workflow import ProjectWorkflowStep, Workflow, WorkflowLeadTime, WorkflowStepTemplate
+from models.workflow import (
+    GLOBAL_TEMPLATE,
+    ProjectWorkflowStep,
+    Workflow,
+    WorkflowLeadTime,
+    WorkflowStepTemplate,
+)
 from scheduling.types import WorkflowStepTemplate as SchedWorkflowStepTemplate
 from scheduling.workflow import build_workflows
 from schemas.workflow_settings import AddStepRequest
@@ -189,7 +195,7 @@ async def add_workflow_step(
         for t in (
             await db.execute(
                 select(WorkflowStepTemplate)
-                .where(WorkflowStepTemplate.workflow_id == workflow_id)
+                .where(WorkflowStepTemplate.workflow_id == workflow_id, GLOBAL_TEMPLATE)
                 .order_by(WorkflowStepTemplate.id)
                 .with_for_update()
                 .execution_options(populate_existing=True)
@@ -257,6 +263,29 @@ async def add_workflow_step(
         t.id: [*(t.predecessor_ids or []), *([new_id] if t.id in successors else [])]
         for t in templates.values()
     }
+    proposed = (
+        *(
+            SchedWorkflowStepTemplate(
+                workflow_id=workflow_id,
+                step_id=t.id,
+                code=t.code,
+                name=t.name,
+                kind=t.kind.value,
+                sequence_order=shifted.get(t.id, t.sequence_order),
+                predecessor_ids=tuple(proposed_preds[t.id]),
+            )
+            for t in templates.values()
+        ),
+        SchedWorkflowStepTemplate(
+            workflow_id=workflow_id,
+            step_id=new_id,
+            code=code,
+            name=name,
+            kind=body.kind,
+            sequence_order=new_seq,
+            predecessor_ids=tuple(predecessors),
+        ),
+    )
     try:
         build_workflows(
             (
@@ -285,6 +314,12 @@ async def add_workflow_step(
         )
     except ValueError as exc:
         raise _error(CYCLE, str(exc)) from exc
+    # ADR 0078 (R69-6 as ruled): every project of the workflow with live
+    # project-only steps must keep a valid DAG over the new workflow (422
+    # `CYCLE` naming the project). Local import: that module imports this.
+    from services.project_only_steps import check_projects_dag
+
+    await check_projects_dag(db, workflow_id, proposed, inserted_after=(new_id, after.id))
 
     unknown_cats = sorted(
         (set(body.weeks_by_category) | set(body.lab_hold_weeks_by_category)) - set(categories)
@@ -326,6 +361,31 @@ async def add_workflow_step(
         )
     )
     await lock_projects(db, project_ids)
+    # ADR 0078 (R64-4 as amended): a project with project-only steps gets its
+    # copy right after its OWN row of `insert_after_step_id`; every other
+    # project's rows follow the template order, as before.
+    from services.project_only_steps import (
+        insert_workflow_step_rows,
+        projects_with_live_steps,
+    )
+
+    own_order_ids = set(await projects_with_live_steps(db, workflow_id)) & set(project_ids)
+    removed_step_ids: set[uuid.UUID] = set(
+        pid
+        for pid in (
+            await db.execute(
+                select(WorkflowStepTemplate.project_id).where(
+                    WorkflowStepTemplate.workflow_id == workflow_id,
+                    WorkflowStepTemplate.project_id.is_not(None),
+                )
+            )
+        ).scalars()
+        if pid is not None
+    )
+    # A project that ever had a project-only step (live or removed) may have
+    # rows out of template order; place its copy by its own rows too.
+    own_order_ids |= removed_step_ids & set(project_ids)
+    template_order_ids = [pid for pid in project_ids if pid not in own_order_ids]
 
     before_state = {
         "steps": {
@@ -353,6 +413,7 @@ async def add_workflow_step(
             .where(
                 ProjectWorkflowStep.step_template_id.in_(list(templates)),
                 ProjectWorkflowStep.sequence_order == k,
+                ProjectWorkflowStep.project_id.in_(template_order_ids),
             )
             .values(sequence_order=k + 1)
             .execution_options(synchronize_session=False)
@@ -392,7 +453,10 @@ async def add_workflow_step(
                 lab_hold_weeks=lab_holds[c],
             )
         )
-    for pid in project_ids:
+    await insert_workflow_step_rows(
+        db, sorted(own_order_ids), new_id=new_id, after_id=after.id
+    )
+    for pid in template_order_ids:
         db.add(
             ProjectWorkflowStep(
                 project_id=pid,

@@ -62,7 +62,8 @@ caller to remember the coupling.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -75,21 +76,34 @@ from models.engineer import Engineer
 from models.enums import ScheduleRunStatus, SolverType
 from models.hub import Hub
 from models.project import Project, workflow_id_for_hub
+from models.project_step_helper import ProjectStepHelper
 from models.schedule import (
     RULES_EPOCH_P53,
     ScheduleRun,
     ScheduleRunProjectOutcome,
     ScheduleRunProjectStep,
 )
-from models.workflow import ProjectWorkflowStep, WorkflowLeadTime, WorkflowStepTemplate
+from models.workflow import (
+    GLOBAL_TEMPLATE,
+    ProjectWorkflowStep,
+    WorkflowLeadTime,
+    WorkflowStepTemplate,
+)
 from scheduling.delivery import outcome_left_out_reason
+from scheduling.step_helpers import (
+    HELP_DAYS_MAX,
+    HELP_DAYS_MIN,
+    MAX_HELPERS_PER_STEP,
+)
 from scheduling.types import (
     ChamberInput,
     EngineerInput,
     LeadTime,
     ProjectInput,
+    ProjectStepInput,
     ScheduleInput,
     ScheduleOutput,
+    StepHelperInput,
     StepPinInput,
     StepProgressInput,
     StepSchedule,
@@ -283,6 +297,106 @@ def _project_step_timing(
     )
 
 
+@dataclass(frozen=True)
+class ProjectExtras:
+    """A project's ADR 0077 / 0078 engine input fields."""
+
+    step_helpers: tuple[StepHelperInput, ...] = ()
+    extra_steps: tuple[ProjectStepInput, ...] = ()
+    step_order: tuple[str, ...] = ()
+
+
+def project_extras(
+    *,
+    workflow_id: str,
+    rows: Sequence[ProjectWorkflowStep],
+    project_steps: Sequence[WorkflowStepTemplate],
+    helpers: Sequence[ProjectStepHelper],
+    global_kinds: Mapping[str, str],
+) -> ProjectExtras:
+    """`ProjectInput.step_helpers` / `extra_steps` / `step_order`.
+
+    - **extra_steps** (R69-5 as ruled): the project's live project-only steps
+      of its current workflow, by id; `chamber_ids` only on a lab step.
+    - **step_order**: every step id of the project in its row order, only
+      when it has a live project-only step (a `step_order` alone is a
+      per-project data_error in the engine).
+    - **step_helpers** (R68-1 as ruled): sorted by (step_id, engineer_id),
+      only on a design step of the project (workflow or own), at most
+      `MAX_HELPERS_PER_STEP` per step. The engine raises a run-wide
+      `ValueError` on any other helper; the writes refuse them (422), so this
+      filter only guards a later change (a Workflow Settings kind edit, a
+      removed step) from failing every run."""
+
+    extra = tuple(
+        ProjectStepInput(
+            step_id=t.id,
+            code=t.code,
+            kind=t.kind.value,
+            predecessor_ids=tuple(t.predecessor_ids or ()),
+            successor_ids=tuple(t.successor_ids or ()),
+            chamber_ids=(
+                tuple(str(c) for c in (t.chamber_ids or ())) if t.kind.value == "lab" else ()
+            ),
+        )
+        for t in sorted(project_steps, key=lambda t: t.id)
+        if t.workflow_id == workflow_id and t.removed_at is None
+    )
+    order: tuple[str, ...] = ()
+    if extra:
+        order = tuple(
+            r.step_template_id for r in sorted(rows, key=lambda r: (r.sequence_order, str(r.id)))
+        )
+    kinds = {**global_kinds, **{s.step_id: s.kind for s in extra}}
+    per_step: dict[str, int] = {}
+    chosen: list[StepHelperInput] = []
+    for h in sorted(helpers, key=lambda h: (h.step_id, str(h.engineer_id))):
+        if kinds.get(h.step_id) != "design":
+            continue
+        if per_step.get(h.step_id, 0) >= MAX_HELPERS_PER_STEP:
+            continue
+        if not HELP_DAYS_MIN <= h.help_days <= HELP_DAYS_MAX or h.added_week < 1:
+            continue
+        per_step[h.step_id] = per_step.get(h.step_id, 0) + 1
+        chosen.append(
+            StepHelperInput(
+                step_id=h.step_id,
+                engineer_id=str(h.engineer_id),
+                help_days=h.help_days,
+                added_week=h.added_week,
+            )
+        )
+    return ProjectExtras(step_helpers=tuple(chosen), extra_steps=extra, step_order=order)
+
+
+def helpers_json(helpers: Sequence[Any] | None) -> list[dict[str, Any]] | None:
+    """`StepSchedule.helpers` (`StepHelperBooking`s) as the run row's JSONB
+    `[{engineer_id, fte, from_week, weeks_booked, effort}]`, in helper order;
+    None when none."""
+
+    if not helpers:
+        return None
+    return [
+        {
+            "engineer_id": str(h.engineer_id),
+            "fte": float(h.fte),
+            "from_week": int(h.from_week),
+            "weeks_booked": int(h.weeks_booked),
+            "effort": float(h.effort),
+        }
+        for h in helpers
+    ]
+
+
+def helper_warnings_json(warnings: Sequence[Any] | None) -> list[dict[str, Any]] | None:
+    """`StepSchedule.helper_warnings` as `[{engineer_id, code}]`; None when
+    none."""
+
+    if not warnings:
+        return None
+    return [{"engineer_id": str(w.engineer_id), "code": str(w.code)} for w in warnings]
+
+
 def _engine_team(
     leader_engineer_id: uuid.UUID | None, team: tuple[uuid.UUID, ...]
 ) -> tuple[str, ...]:
@@ -364,10 +478,29 @@ async def build_schedule_input_from_db(
         .all()
     )
     chamber_rows = (await db.execute(select(Chamber))).scalars().all()
-    template_stmt = select(WorkflowStepTemplate).order_by(
-        WorkflowStepTemplate.workflow_id, WorkflowStepTemplate.sequence_order
+    template_stmt = (
+        select(WorkflowStepTemplate)
+        # ADR 0078 R69-4: the workflows' own steps; a project-only step
+        # reaches the engine as its project's `extra_steps` (never in the
+        # global `workflow_steps`, never with lead-time rows).
+        .where(GLOBAL_TEMPLATE)
+        .order_by(WorkflowStepTemplate.workflow_id, WorkflowStepTemplate.sequence_order)
     )
     template_rows = (await db.execute(template_stmt)).scalars().all()
+    ps_rows = (
+        (
+            await db.execute(
+                select(WorkflowStepTemplate)
+                .where(
+                    WorkflowStepTemplate.project_id.is_not(None),
+                    WorkflowStepTemplate.removed_at.is_(None),
+                )
+                .order_by(WorkflowStepTemplate.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
     lead_time_rows = (await db.execute(select(WorkflowLeadTime))).scalars().all()
     # ADR 0047 §3 (P33-T07): the category list, sort key 5 = rank. Equal to
     # `default_categories()` on the seeded table, so the hashed input and the
@@ -393,7 +526,7 @@ async def build_schedule_input_from_db(
     for s in step_rows:
         rows_by_project.setdefault(s.project_id, []).append(s)
     timing_by_project: dict[uuid.UUID, list[StepTimingInput]] = {}
-    template_workflow = {t.id: t.workflow_id for t in template_rows}
+    template_workflow = {t.id: t.workflow_id for t in (*template_rows, *ps_rows)}
     # P33-T08 (contract F4, OR-3): the table and the immutable R2 weights by
     # (workflow, category, step), each project's workflow / category, and the
     # kinds that follow each project's own effort figure (OR-1).
@@ -401,7 +534,8 @@ async def build_schedule_input_from_db(
     weight_weeks = {
         (lt.workflow_id, lt.category, lt.step_id): lt.effort_weight_weeks for lt in lead_time_rows
     }
-    template_kind = {t.id: t.kind.value for t in template_rows}
+    template_kind = {t.id: t.kind.value for t in (*template_rows, *ps_rows)}
+    ps_ids = {t.id for t in ps_rows}
     project_key = {
         p.id: (workflow_id_for_hub(p.hub.is_oem), p.category or "") for p in project_rows
     }
@@ -413,7 +547,9 @@ async def build_schedule_input_from_db(
     # overlap; the scheduler rejects one with `ValueError`, which would fail
     # the whole run, so a stale value (e.g. after a template DAG edit) is
     # dropped here, like timing of another workflow below.
-    template_has_predecessors = {t.id: bool(t.predecessor_ids) for t in template_rows}
+    template_has_predecessors = {
+        t.id: bool(t.predecessor_ids) for t in (*template_rows, *ps_rows)
+    }
     for s in step_rows:
         progress_by_project.setdefault(s.project_id, []).append(
             StepProgressInput(
@@ -444,22 +580,30 @@ async def build_schedule_input_from_db(
         # every field at its default are dropped; sorted by step_id below.
         workflow_id, category = project_key[s.project_id]
         key = (workflow_id, category, s.step_template_id)
-        lead_weeks, override = run_input_lead_and_override(
-            plan_weeks=s.plan_weeks,
-            effort_weight_weeks=weight_weeks.get(key, 0),
-            table_weeks=table_weeks.get(key, 0),
-            own_effort=template_kind.get(s.step_template_id) in own_kinds.get(s.project_id, ()),
-            effort_weeks=s.effort_weeks,
-            # R35-9 (P35): an excluded step is `lead_weeks = 0`, no override.
-            excluded=s.excluded,
-            # ADR 0071 (contract P62 §2): a `partialRoom` step is `lead_weeks
-            # = plan_weeks`, override = `merged_step_override(...)` = None.
-            kind=template_kind.get(s.step_template_id),
-            lab_hold_weeks=s.plan_lab_hold_weeks,
-            # ADR 0073 R64-8: an added step is outside the split (lead =
-            # its own copy `plan_weeks`, no override).
-            step_id=s.step_template_id,
-        )
+        lead_weeks: int | None
+        override: int | None
+        if s.step_template_id in ps_ids:
+            # ADR 0078 (R69-5 as ruled): a project-only step's length is
+            # always in `lead_weeks` (its own copy, 0 when excluded); it is
+            # outside the effort split and has no lead-time row.
+            lead_weeks, override = (0 if s.excluded else s.plan_weeks), None
+        else:
+            lead_weeks, override = run_input_lead_and_override(
+                plan_weeks=s.plan_weeks,
+                effort_weight_weeks=weight_weeks.get(key, 0),
+                table_weeks=table_weeks.get(key, 0),
+                own_effort=template_kind.get(s.step_template_id) in own_kinds.get(s.project_id, ()),
+                effort_weeks=s.effort_weeks,
+                # R35-9 (P35): an excluded step is `lead_weeks = 0`, no override.
+                excluded=s.excluded,
+                # ADR 0071 (contract P62 §2): a `partialRoom` step is `lead_weeks
+                # = plan_weeks`, override = `merged_step_override(...)` = None.
+                kind=template_kind.get(s.step_template_id),
+                lab_hold_weeks=s.plan_lab_hold_weeks,
+                # ADR 0073 R64-8: an added step is outside the split (lead =
+                # its own copy `plan_weeks`, no override).
+                step_id=s.step_template_id,
+            )
         # ADR 0071: the project's room weeks on a lab step (None = full; a
         # value stored on a non-lab step is not read, R62-3).
         hold = s.plan_lab_hold_weeks if template_kind.get(s.step_template_id) == "lab" else None
@@ -487,6 +631,42 @@ async def build_schedule_input_from_db(
     # leader first; `()` for 0 / 1 leader (the default, omitted from the
     # hashed form, so such a project's input and plan are unchanged).
     leader_teams = await load_teams(db, [p.id for p in project_rows])
+    # ADR 0077 (R68-1 as ruled): every stored helper, filtered to what the
+    # engine accepts (`project_extras`); ADR 0078: each project's live
+    # project-only steps.
+    helper_rows = (
+        (
+            await db.execute(
+                select(ProjectStepHelper).order_by(
+                    ProjectStepHelper.project_id,
+                    ProjectStepHelper.step_id,
+                    ProjectStepHelper.engineer_id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    helpers_by_project: dict[uuid.UUID, list[ProjectStepHelper]] = {}
+    for h in helper_rows:
+        helpers_by_project.setdefault(h.project_id, []).append(h)
+    ps_by_project: dict[uuid.UUID, list[WorkflowStepTemplate]] = {}
+    for t in ps_rows:
+        if t.project_id is not None:
+            ps_by_project.setdefault(t.project_id, []).append(t)
+    global_kind_by_workflow: dict[str, dict[str, str]] = {}
+    for t in template_rows:
+        global_kind_by_workflow.setdefault(t.workflow_id, {})[t.id] = t.kind.value
+    extras = {
+        p.id: project_extras(
+            workflow_id=workflow_id_for_hub(p.hub.is_oem),
+            rows=rows_by_project.get(p.id, ()),
+            project_steps=ps_by_project.get(p.id, ()),
+            helpers=helpers_by_project.get(p.id, ()),
+            global_kinds=global_kind_by_workflow.get(workflow_id_for_hub(p.hub.is_oem), {}),
+        )
+        for p in project_rows
+    }
     projects = tuple(
         ProjectInput(
             project_id=str(p.id),
@@ -526,6 +706,11 @@ async def build_schedule_input_from_db(
                 template_workflow,
             ),
             leader_team=_engine_team(p.leader_engineer_id, leader_teams.get(p.id, ())),
+            # ADR 0077 / 0078: `()` at their defaults (omitted from the hashed
+            # form, I73(g) / I74(e)).
+            step_helpers=extras[p.id].step_helpers,
+            extra_steps=extras[p.id].extra_steps,
+            step_order=extras[p.id].step_order,
         )
         for p in project_rows
     )
@@ -852,6 +1037,10 @@ async def persist_schedule_output(
                     # (ADR 0074) is no longer written by new runs.
                     leader_team=team_json(getattr(step, "leader_team", None)),
                     no_leader=bool(getattr(step, "no_leader", False)),
+                    # ADR 0077 (R68-9 as ruled): the booked helpers and the
+                    # unused ones, as the engine emitted them (None = none).
+                    helpers=helpers_json(getattr(step, "helpers", None)),
+                    helper_warnings=helper_warnings_json(getattr(step, "helper_warnings", None)),
                 )
             )
             if sync_live_workflow_steps:
@@ -898,6 +1087,8 @@ async def persist_schedule_output(
                 # the outcome row does not otherwise keep.
                 priority_at_run=project_input.priority if project_input is not None else None,
                 left_out_reason=outcome_left_out_reason(outcome),
+                # ADR 0077 (R68-8 as ruled): scheduling key 2's flag.
+                multi_resource=bool(getattr(outcome, "multi_resource", False)),
             )
         )
 
@@ -979,7 +1170,7 @@ async def create_queued_schedule_run(
     # `persist_schedule_output(existing_run=...)` rewrites it from the
     # settings read when the solver input was built.
     snapshot = build_workflow_snapshot(
-        (await db.execute(select(WorkflowStepTemplate))).scalars().all(),
+        (await db.execute(select(WorkflowStepTemplate).where(GLOBAL_TEMPLATE))).scalars().all(),
         (await db.execute(select(WorkflowLeadTime))).scalars().all(),
     )
     run = ScheduleRun(

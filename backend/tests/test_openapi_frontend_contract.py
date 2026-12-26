@@ -232,6 +232,21 @@ _PENDING_FRONTEND_FIELDS: dict[tuple[str, str], str] = {
     # project rows; mirrored by P66-T04 or a follow-up.
     ("PriorityMatrixRow", "leaders"): "P66-T04 frontend mirror",
     ("GanttProjectRow", "leaders"): "P66-T04 frontend mirror",
+    # P67-T03 mirrored every P67-T02 continuous-rank field (ADR 0076) and
+    # removed its entries.
+    # P68-T05 / P69-T04 mirrored every P68-T04 / P69-T03 field (ADR 0077 /
+    # 0078) and removed their entries.
+}
+
+
+# Backend response fields REMOVED ahead of their frontend mirror. An "exact"
+# row tolerates exactly these as "only in frontend" until the frontend task
+# named in the reason drops them; that task removes the entry (a stale entry
+# fails `test_pending_frontend_removals_are_still_pending`).
+_PENDING_FRONTEND_REMOVALS: dict[tuple[str, str], str] = {
+    # P67-69-R01 (security L-1, OQ #8): the frontend follow-up dropped
+    # `GanttStepHelper.fte` / `.effort` from the TS mirror and removed their
+    # entries. Kept (empty) for the exact-mode drift check and future use.
 }
 
 
@@ -276,6 +291,10 @@ _VIP_TS = FRONTEND_SRC / "lib" / "api" / "vip.ts"
 _WHATIF_TS = FRONTEND_SRC / "surfaces" / "planning" / "api" / "whatif-types.ts"
 # P29-T03: shared reference data (`GET /hubs`, `GET /reference/project-types`).
 _REFERENCE_TS = FRONTEND_SRC / "lib" / "api" / "reference.ts"
+# P68-T05 (ADR 0077): the step helper read / write shapes.
+_STEP_HELPERS_TS = FRONTEND_SRC / "lib" / "step-helpers.ts"
+# P69-T04 (ADR 0078): `/projects/{id}/steps` (project-only steps).
+_PROJECT_STEPS_TS = FRONTEND_SRC / "lib" / "api" / "project-steps.ts"
 
 # (frontend file, ts interface name, backend openapi schema name, mode)
 CONTRACT_TABLE: list[tuple[Path, str, str, str]] = [
@@ -436,6 +455,17 @@ CONTRACT_TABLE: list[tuple[Path, str, str, str]] = [
     (_GANTT_TS, "GanttStepRow", "GanttStepRow", "exact"),
     # P66 (ADR 0075 R66-8): one member of a design row's leader team.
     (_GANTT_TS, "GanttLeaderTeamMember", "LeaderRef", "exact"),
+    # P68 (ADR 0077 R68-9): one helper booked on a design row.
+    (_GANTT_TS, "GanttStepHelper", "GanttStepHelper", "exact"),
+    # P68-T05 (ADR 0077): helpers on `ProjectRead` / create / PATCH.
+    (_STEP_HELPERS_TS, "StepHelperRead", "StepHelperRead", "exact"),
+    (_STEP_HELPERS_TS, "StepHelperWrite", "StepHelperWrite", "exact"),
+    # P69-T04 (ADR 0078): project-only steps.
+    (_PROJECT_STEPS_TS, "ProjectStepRead", "ProjectStepRead", "exact"),
+    (_PROJECT_STEPS_TS, "ProjectStepsRead", "ProjectStepsRead", "exact"),
+    (_PROJECT_STEPS_TS, "ProjectStepWriteResponse", "ProjectStepWriteResponse", "exact"),
+    (_PROJECT_STEPS_TS, "ProjectStepCreateRequest", "ProjectStepCreate", "exact"),
+    (_PROJECT_STEPS_TS, "ProjectStepUpdateRequest", "ProjectStepUpdate", "exact"),
     (_GANTT_TS, "GanttProjectRow", "GanttProjectRow", "exact"),
     (_GANTT_TS, "GanttResponse", "GanttResponse", "exact"),
     # P13-T13 (docs/API_CONTRACT_P13.md §7).
@@ -701,6 +731,9 @@ CONTRACT_TABLE: list[tuple[Path, str, str, str]] = [
     (_PRIORITY_MOVE_TS, "BandRankToRankPlacement", "BandRankPreviewRequest", "subset"),
     # P60 (ADR 0068): the third placement shape, `{hub_rank}`.
     (_PRIORITY_MOVE_TS, "BandRankHubRankPlacement", "BandRankPreviewRequest", "subset"),
+    # P67 (ADR 0076 R67-6): the continuous-number placements.
+    (_PRIORITY_MOVE_TS, "BandRankOverallRankPlacement", "BandRankPreviewRequest", "subset"),
+    (_PRIORITY_MOVE_TS, "BandRankHubOverallRankPlacement", "BandRankPreviewRequest", "subset"),
     # --- P18-T03: What-if planner (backend/schemas/whatif.py, ADR 0031) ---
     (_WHATIF_TS, "AddProjectIn", "AddProjectIn", "exact"),
     (_WHATIF_TS, "AddEngineerIn", "AddEngineerIn", "exact"),
@@ -776,6 +809,27 @@ def test_pending_frontend_fields_are_still_pending(
             assert field not in ts_fields, (
                 f"{ts_interface}.{field} now exists in {ts_file.name}: remove it "
                 "from _PENDING_FRONTEND_FIELDS"
+            )
+
+
+def test_pending_frontend_removals_are_still_pending(
+    ts_interfaces_by_file: dict[Path, dict[str, dict[str, Any]]],
+) -> None:
+    """Every `_PENDING_FRONTEND_REMOVALS` entry is a field the backend schema
+    no longer has but its exact TS mirror still declares; once the frontend
+    drops it, drop the entry."""
+
+    exact = {(be, f): ts for f, ts, be, mode in CONTRACT_TABLE if mode == "exact"}
+    for (schema, field), _reason in _PENDING_FRONTEND_REMOVALS.items():
+        backend_props, _ = _backend_fields(schema)
+        assert field not in backend_props, (schema, field)
+        mirrors = [(f, ts) for (be, f), ts in exact.items() if be == schema]
+        assert mirrors, f"{schema} has no exact TS mirror"
+        for ts_file, ts_interface in mirrors:
+            ts_fields = _resolve_ts_fields_with_imports(ts_file, ts_interface)
+            assert field in ts_fields, (
+                f"{ts_interface}.{field} is gone from {ts_file.name}: remove it "
+                "from _PENDING_FRONTEND_REMOVALS"
             )
 
 
@@ -860,7 +914,11 @@ class TestOpenApiFrontendContract:
         ts_required = {n for n, f in ts_fields.items() if not f["optional"]}
 
         if mode == "exact":
-            extra_in_frontend = ts_names - backend_props
+            extra_in_frontend = {
+                n
+                for n in ts_names - backend_props
+                if (backend_schema, n) not in _PENDING_FRONTEND_REMOVALS
+            }
             missing_in_frontend = {
                 n
                 for n in backend_props - ts_names
@@ -1023,6 +1081,8 @@ class TestOpenApiFrontendContract:
                 # `schemas.project.RegisterEditError`, pinned below.
                 "RegisterEditError",
             },
+            # P68-T05: a helper row being edited (typed text), never a response.
+            _STEP_HELPERS_TS: {"StepHelperDraft"},
         }
 
         for ts_file, interfaces in ts_interfaces_by_file.items():
@@ -1190,10 +1250,20 @@ def test_band_rank_request_union_p36_to_rank() -> None:
     hub_rank = _resolve_ts_fields_with_imports(_PRIORITY_MOVE_TS, "BandRankHubRankPlacement")
     assert set(hub_rank) == {"hub_rank"}
     preview_props, preview_required = _backend_fields("BandRankPreviewRequest")
+    # P67 (ADR 0076 R67-6): or `to_overall_rank` / `to_hub_overall_rank`.
+    overall = _resolve_ts_fields_with_imports(_PRIORITY_MOVE_TS, "BandRankOverallRankPlacement")
+    assert set(overall) == {"to_overall_rank"}
+    hub_overall = _resolve_ts_fields_with_imports(
+        _PRIORITY_MOVE_TS, "BandRankHubOverallRankPlacement"
+    )
+    assert set(hub_overall) == {"to_hub_overall_rank"}
     # P61 (ADR 0069): plus the request option `defer_recalc` (optional bool),
     # which the TS client adds centrally (`lib/api/defer-recalc.ts`), not in
     # the placement types.
-    assert preview_props == set(anchors) | set(to_rank) | set(hub_rank) | {"defer_recalc"}
+    assert preview_props == (
+        set(anchors) | set(to_rank) | set(hub_rank) | set(overall) | set(hub_overall)
+        | {"defer_recalc"}
+    )
     assert preview_required == set()
     move_props, move_required = _backend_fields("BandRankMoveRequest")
     assert move_props == preview_props | {"preview_token"}

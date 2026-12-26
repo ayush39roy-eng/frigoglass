@@ -250,6 +250,10 @@ def test_no_unguarded_delete_route_exists():
             "/engineers/{engineer_id}",  # 410 ENGINEER_DELETE_RETIRED (P38)
             "/projects/{project_id}/access/{grant_id}",  # D1.4: Super Admin / delegate
             "/projects/{project_id}/comments/{comment_id}",  # own comment (workspace)
+            # P69 (ADR 0078 R69-9 as ruled): removing one project's own step is
+            # a project-details edit (Registration WRITE + hub scope), audited
+            # and soft (`removed_at`); not a D1 destructive action.
+            "/projects/{project_id}/steps/{step_id}",
             "/vip-items/{item_id}",  # VIP board item, not in D1
             "/whatif/import/scenarios/{scenario_id}",  # D1.4: creator / Super Admin
         ]

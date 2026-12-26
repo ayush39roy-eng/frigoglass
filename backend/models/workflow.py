@@ -8,15 +8,20 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    ColumnElement,
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     SmallInteger,
     String,
     Text,
     UniqueConstraint,
+    and_,
     func,
+    or_,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine.default import DefaultExecutionContext
@@ -115,21 +120,68 @@ class WorkflowStepTemplate(TimestampMixin, Base):
     #: adds O–Z). Unique per `(workflow_id, sequence_order)`.
     sequence_order: Mapped[int] = mapped_column(Integer, nullable=False)
     predecessor_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    #: ADR 0078 (R69-2, migration `p76a`): set on a project-only step
+    #: (`PS-<n>`), which belongs to that project alone. NULL = a workflow
+    #: (global) step. Every global template reader filters `project_id IS
+    #: NULL` (R69-4, `GLOBAL_TEMPLATE`).
+    project_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("projects.id"), nullable=True, index=True
+    )
+    #: ADR 0078 (R69-3 / R69-6): the project's steps that wait for this
+    #: project-only step (added to their predecessors in this project only).
+    #: NULL on a global step.
+    successor_ids: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    #: ADR 0078 (R69-3 as ruled): the chamber ids a project-only lab step may
+    #: book (its own `allowed_stages`, R69-7). NULL on a global step.
+    chamber_ids: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    #: ADR 0078 (R69-9): when a project-only step was removed. The id is never
+    #: reused and never valid again for chambers, pins or progress writes.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     workflow: Mapped[Workflow] = relationship(back_populates="step_templates")
     project_steps: Mapped[list[ProjectWorkflowStep]] = relationship(back_populates="step_template")
     lead_times: Mapped[list[WorkflowLeadTime]] = relationship(back_populates="step_template")
 
     __table_args__ = (
-        # ADR 0073 (migration p73a_added_steps): 1..26.
-        CheckConstraint("sequence_order BETWEEN 1 AND 26", name="sequence_order_range"),
-        UniqueConstraint(
-            "workflow_id", "sequence_order", name="uq_workflow_step_templates_workflow_sequence"
+        # ADR 0073 (migration p73a_added_steps): 1..26; ADR 0078 (p76a): a
+        # project-only row is 1..36 and outside the global UNIQUE.
+        CheckConstraint(
+            "(project_id IS NULL AND sequence_order BETWEEN 1 AND 26) OR "
+            "(project_id IS NOT NULL AND sequence_order BETWEEN 1 AND 36)",
+            name="sequence_order_range",
+        ),
+        Index(
+            "uq_workflow_step_templates_global_sequence",
+            "workflow_id",
+            "sequence_order",
+            unique=True,
+            postgresql_where=text("project_id IS NULL"),
         ),
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debug convenience only
         return f"<WorkflowStepTemplate {self.id} {self.name!r}>"
+
+
+#: ADR 0078 R69-4: the predicate every reader of the *workflow* template
+#: uses (Workflow Settings, lead times, the template editor, apply, the
+#: global add step, registration / category copies). A project-only step
+#: (`project_id` set) is never a workflow step.
+GLOBAL_TEMPLATE = WorkflowStepTemplate.project_id.is_(None)
+
+
+def project_templates_filter(project_id: uuid.UUID) -> ColumnElement[bool]:
+    """ADR 0078: the templates of ONE project's steps: every workflow
+    (global) step plus that project's live project-only steps (not
+    removed). The caller adds its `workflow_id` condition."""
+
+    return or_(
+        WorkflowStepTemplate.project_id.is_(None),
+        and_(
+            WorkflowStepTemplate.project_id == project_id,
+            WorkflowStepTemplate.removed_at.is_(None),
+        ),
+    )
 
 
 class WorkflowLeadTime(Base):

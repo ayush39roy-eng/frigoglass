@@ -228,6 +228,18 @@ class ScheduleRunProjectStep(Base):
     leader_team: Mapped[list[dict[str, Any]] | None] = mapped_column(
         JSONB(none_as_null=True), nullable=True
     )
+    #: P68 (ADR 0077 R68-9 as ruled, migration `p76a`): the helpers the
+    #: engine booked on this design row, in helper order,
+    #: `[{"engineer_id", "fte", "from_week", "weeks_booked", "effort"}]`.
+    #: NULL when none (and on every older row, I14).
+    helpers: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
+    #: P68 (R68-4 / R68-7 as ruled): `[{"engineer_id", "code"}]` for the
+    #: helpers the engine did not use, NULL when none.
+    helper_warnings: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
 
     schedule_run: Mapped[ScheduleRun] = relationship(back_populates="project_steps")
     project: Mapped[Project] = relationship(back_populates="schedule_run_steps")
@@ -324,6 +336,12 @@ class ScheduleRunProjectOutcome(Base):
     #: (`scheduling.delivery.outcome_left_out_reason`); NULL when placed and on
     #: every pre-P53 row.
     left_out_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    #: P68 (ADR 0077 R68-8 as ruled, migration `p76a`): the engine's
+    #: `ProjectScheduleOutcome.multi_resource` (scheduling key 2). False on
+    #: every older row.
+    multi_resource: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
 
     schedule_run: Mapped[ScheduleRun] = relationship(back_populates="project_outcomes")
     project: Mapped[Project] = relationship(back_populates="schedule_run_outcomes")

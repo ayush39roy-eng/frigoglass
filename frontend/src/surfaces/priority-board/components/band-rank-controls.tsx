@@ -9,10 +9,11 @@ import { parseTypedRank } from '../lib/board-model';
 /**
  * Owner request 2026-11-17: re-rank a card without dragging — the served
  * position chip as an editable number, and ↑ / ↓ one position. Both hand a
- * target rank (`to_rank`) to the board, which opens the shared preview side
- * panel; nothing is written before Yes. The browser never knows the band's
- * size (P36-R02): ↓ is disabled only when the board knows the card is last
- * from served data, otherwise the server answers 422 `BAD_RANK`.
+ * target rank to the board, which opens the shared preview side panel; nothing
+ * is written before Yes. P67 (ADR 0076): the number is the continuous hub
+ * number (`hub_overall_rank`, sent as `to_hub_overall_rank`); ↑ / ↓ stop at the
+ * served range's ends, and a typed number outside the range is answered by the
+ * server (422 `RANK_OUTSIDE_BAND`, naming the range).
  */
 
 export const TYPED_RANK_ERROR = 'Type a whole number, 1 or more.';
@@ -20,7 +21,7 @@ export const TYPED_RANK_ERROR = 'Type a whole number, 1 or more.';
 export interface BandRankInputProps {
   name: string;
   band: ProjectPriority;
-  /** The served `band_rank`. */
+  /** The served rank shown (P67: `hub_overall_rank`). */
   rank: number;
   /** A move is in flight or this card's move is pending: typing is ignored. */
   inert: boolean;
@@ -32,8 +33,10 @@ export interface BandRankInputProps {
   className?: string;
   /** P60 (ADR 0068): where `rank` counts, e.g. "PD-India · P1" (a hub rank); default the band. */
   scope?: string;
-  /** P60: the served rank tooltip ("#3 of 12 in PD-India · P1", plus the global line). */
+  /** P60: the served rank tooltip ("#35 in PD-India · P2 · ranks 33–44", plus the global line). */
   tooltip?: string | null;
+  /** P67: id of a visible hint (e.g. the range "P2 ranks in PD-India are 33–44"). */
+  describedBy?: string;
 }
 
 /** The position chip as an input in place: Enter / blur submits, Escape cancels. */
@@ -48,6 +51,7 @@ export function BandRankInput({
   className,
   scope,
   tooltip,
+  describedBy,
 }: BandRankInputProps): React.JSX.Element {
   const where = scope ?? band;
   const [draft, setDraft] = React.useState<string | null>(null);
@@ -94,7 +98,7 @@ export function BandRankInput({
         readOnly={inert || pending}
         aria-label={`Position of ${name} in ${where}. Type a new position and press Enter`}
         aria-invalid={error ? true : undefined}
-        aria-describedby={error ? errorId : undefined}
+        aria-describedby={[error ? errorId : null, describedBy ?? null].filter((v) => v !== null).join(' ') || undefined}
         title={
           tooltip
             ? `${tooltip}\nType a number and press Enter to move it.`
@@ -150,6 +154,8 @@ export interface BandRankStepButtonsProps {
   inert: boolean;
   /** The board knows from served data that this card is last in its full band. */
   knownLast: boolean;
+  /** P67: the served range says the card is already first (↑ disabled). */
+  knownFirst?: boolean;
   onMove: (toRank: number) => void;
   /** `row` (card footer) or `stack` (list row). */
   orientation?: 'row' | 'stack';
@@ -207,6 +213,7 @@ export function BandRankStepButtons({
   rank,
   inert,
   knownLast,
+  knownFirst = false,
   onMove,
   orientation = 'row',
   scope,
@@ -218,7 +225,7 @@ export function BandRankStepButtons({
     <span className={cn('inline-flex shrink-0', stack ? 'flex-col' : 'items-center gap-0.5')} data-testid="board-rank-steps">
       <StepButton
         label={`Move ${name} up one position in ${where}`}
-        disabled={rank <= 1}
+        disabled={rank <= 1 || knownFirst}
         inert={inert}
         onClick={() => onMove(rank - 1)}
         className={size}

@@ -89,7 +89,8 @@ export function AddStepDialog({
   );
 }
 
-function StepChecklist({
+/** P69: shared with the project's own "Add step" dialog (Project Workspace). */
+export function StepChecklist({
   legend,
   testId,
   steps,

@@ -95,6 +95,7 @@ from services.active_run import get_active_run
 from services.band_rank import (
     band_of_project,
     band_order_with_hubs,
+    band_sizes,
     lock_band_ranks,
     place_in_band,
     reconcile_band_rank,
@@ -222,6 +223,7 @@ def rank_snapshot_token(
     after: uuid.UUID | None,
     to_rank: int | None = None,
     hub_rank: int | None = None,
+    overall: OverallRankRequest | None = None,
 ) -> str:
     """The re-rank token (R36-6): the canonical "after" input (its ranks
     included) plus the project, the anchor, the band and the rank it moves
@@ -245,6 +247,12 @@ def rank_snapshot_token(
     # P60 (ADR 0068): a hub-rank request binds the requested hub rank too.
     if hub_rank is not None:
         payload["hub_rank"] = hub_rank
+    # P67 (ADR 0076): an overall-number request binds the number as typed too
+    # (absent otherwise, so every earlier token is unchanged).
+    if overall is not None and overall.to_overall_rank is not None:
+        payload["to_overall_rank"] = overall.to_overall_rank
+    if overall is not None and overall.to_hub_overall_rank is not None:
+        payload["to_hub_overall_rank"] = overall.to_hub_overall_rank
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
@@ -291,6 +299,7 @@ async def _rank_snapshot(
     after: uuid.UUID | None,
     to_rank: int | None = None,
     hub_rank: int | None = None,
+    overall: OverallRankRequest | None = None,
 ) -> _Snapshot:
     active_run = await get_active_run(db)
     # P37-T04 (R37-2): one clock reading per preview / confirm request; both
@@ -313,6 +322,7 @@ async def _rank_snapshot(
         after=after,
         to_rank=to_rank,
         hub_rank=hub_rank,
+        overall=overall,
     )
     return _Snapshot(
         active_run=active_run, base_input=base_input, schedule_input=schedule_input, token=token
@@ -730,9 +740,12 @@ async def check_rankable(
     after: uuid.UUID | None,
     to_rank: int | None = None,
     hub_rank: int | None = None,
+    overall: OverallRankRequest | None = None,
 ) -> str:
     """Contract §2 errors, before anything is computed; returns the band.
 
+    - more than one of `to_rank` / `hub_rank` / `to_overall_rank` /
+      `to_hub_overall_rank` (P67, ADR 0076 R67-6): 422 `RANK_AND_HUB_RANK`;
     - `to_rank` with an anchor: 422 `ANCHOR_AND_RANK` (2026-11-17);
     - both anchors: 422 `BOTH_ANCHORS`;
     - the project is not ranked in a band (no priority, or a non-schedulable
@@ -746,13 +759,16 @@ async def check_rankable(
     range-checked by `anchors_for_rank` against the band as read (under the
     band-rank lock on confirm)."""
 
-    if to_rank is not None and hub_rank is not None:
+    typed = [to_rank, hub_rank]
+    if overall is not None:
+        typed += [overall.to_overall_rank, overall.to_hub_overall_rank]
+    if sum(v is not None for v in typed) > 1:
         raise CodedHTTPException(
             HTTP_422,
             "RANK_AND_HUB_RANK",
-            "Give to_rank or hub_rank, not both.",
+            "Give one rank only: to_rank, hub_rank, to_overall_rank or to_hub_overall_rank.",
         )
-    to_rank = to_rank if to_rank is not None else hub_rank
+    to_rank = next((v for v in typed if v is not None), None)
     if to_rank is not None and (before is not None or after is not None):
         raise CodedHTTPException(
             HTTP_422,
@@ -844,6 +860,69 @@ def anchors_for_hub_rank(
     return None, uuid.UUID(peers[-1])
 
 
+@dataclass(frozen=True)
+class OverallRankRequest:
+    """P67 (ADR 0076 R67-6): a rank typed as the continuous number, global
+    (`to_overall_rank`) or within the hub (`to_hub_overall_rank`)."""
+
+    to_overall_rank: int | None = None
+    to_hub_overall_rank: int | None = None
+
+    @property
+    def given(self) -> bool:
+        return self.to_overall_rank is not None or self.to_hub_overall_rank is not None
+
+
+def _outside_band(band: str, first: int, last: int, *, hub: bool) -> CodedHTTPException:
+    where = f"{band} ranks in this hub" if hub else f"{band} ranks"
+    return CodedHTTPException(
+        HTTP_422,
+        "RANK_OUTSIDE_BAND",
+        f"That rank is outside {band}. {where} are {first}\u2013{last}.",
+    )
+
+
+async def resolve_overall_rank(
+    db: AsyncSession, project: Project, band: str, overall: OverallRankRequest | None
+) -> tuple[int | None, int | None]:
+    """P67 (ADR 0076 R67-6): the in-band `(to_rank, hub_rank)` an overall
+    number stands for, read from `band_sizes` (full band, every hub; the
+    same numbers the reads serve). A number outside the project's own band
+    range is 422 `RANK_OUTSIDE_BAND`, the message naming the range (typing
+    never changes the band). `(None, None)` when no overall number was sent.
+    The caller has run `check_rankable` (ranked, one rank field only)."""
+
+    if overall is None or not overall.given:
+        return None, None
+    numbers = (await band_sizes(db)).overall(project.id)
+    if overall.to_overall_rank is not None:
+        first, last = numbers["overall_rank_first"], numbers["overall_rank_last"]
+        if first is None or last is None:
+            raise _unranked_now()
+        if not first <= overall.to_overall_rank <= last:
+            raise _outside_band(band, first, last, hub=False)
+        return overall.to_overall_rank - first + 1, None
+    hub_rank = overall.to_hub_overall_rank
+    first, last = numbers["hub_overall_rank_first"], numbers["hub_overall_rank_last"]
+    if hub_rank is None or first is None or last is None:
+        raise _unranked_now()
+    if not first <= hub_rank <= last:
+        raise _outside_band(band, first, last, hub=True)
+    return None, hub_rank - first + 1
+
+
+def _unranked_now() -> CodedHTTPException:
+    """P67-69-R01 (security I-2): the project lost its rank between
+    `check_rankable` and the band read (a concurrent edit): the same 409
+    `NOT_RANKABLE` as `check_rankable`, never an assertion (a 500)."""
+
+    return CodedHTTPException(
+        status.HTTP_409_CONFLICT,
+        "NOT_RANKABLE",
+        "Only a schedulable project with a priority has a position in its column.",
+    )
+
+
 def _positions(
     order: list[str], hubs: Mapping[str, uuid.UUID], project: Project
 ) -> tuple[int | None, int | None]:
@@ -900,6 +979,7 @@ async def preview_band_rank_move(
     after: uuid.UUID | None,
     to_rank: int | None = None,
     hub_rank: int | None = None,
+    overall: OverallRankRequest | None = None,
 ) -> PriorityPreviewResponse:
     """Contract §2: the priority preview's machinery (one snapshot, the
     in-process greedy pair, the ADR 0015 §4 diff) with the project re-ranked
@@ -910,8 +990,11 @@ async def preview_band_rank_move(
     in between is 409 `PREVIEW_STALE`."""
 
     band = await check_rankable(
-        db, principal, project, before=before, after=after, to_rank=to_rank, hub_rank=hub_rank
+        db, principal, project, before=before, after=after, to_rank=to_rank, hub_rank=hub_rank,
+        overall=overall,
     )
+    if overall is not None and overall.given:
+        to_rank, hub_rank = await resolve_overall_rank(db, project, band, overall)
     target = ProjectPriority(band)
     common: dict[str, Any] = {
         "project_id": project.id,
@@ -937,7 +1020,8 @@ async def preview_band_rank_move(
 
     started = time.perf_counter()
     snap = await _rank_snapshot(
-        db, project, band, before=before, after=after, to_rank=to_rank, hub_rank=hub_rank
+        db, project, band, before=before, after=after, to_rank=to_rank, hub_rank=hub_rank,
+        overall=overall,
     )
     active_id = snap.active_run.id if snap.active_run is not None else None
     base_output, output = await run_greedy_pair_capped(snap)
@@ -974,6 +1058,7 @@ def _add_rank_audit(
     schedule_run_id: uuid.UUID | None = None,
     requested_rank: int | None = None,
     requested_hub_rank: int | None = None,
+    overall: OverallRankRequest | None = None,
 ) -> None:
     """The one `project.band_rank_move` row (contract §3). Ids, the band and
     ranks only, never project data. A `to_rank` request (2026-11-17) logs
@@ -995,6 +1080,11 @@ def _add_rank_audit(
         after_state["requested_rank"] = requested_rank
     if requested_hub_rank is not None:
         after_state["requested_hub_rank"] = requested_hub_rank
+    # P67 (ADR 0076): the number as typed, when it was an overall number.
+    if overall is not None and overall.to_overall_rank is not None:
+        after_state["requested_overall_rank"] = overall.to_overall_rank
+    if overall is not None and overall.to_hub_overall_rank is not None:
+        after_state["requested_hub_overall_rank"] = overall.to_hub_overall_rank
     db.add(
         AuditLogEntry(
             actor_user_id=principal.user_id,
@@ -1019,6 +1109,7 @@ async def confirm_band_rank_move(
     to_rank: int | None = None,
     hub_rank: int | None = None,
     defer: bool = False,
+    overall: OverallRankRequest | None = None,
 ) -> PriorityMoveResponse:
     """Contract §3: the priority confirm's lifecycle for a re-rank.
     ADR 0069: `defer=True` writes the re-rank but applies no run (`deferred`). The
@@ -1034,9 +1125,17 @@ async def confirm_band_rank_move(
     re-check, P36-R01)."""
 
     band = await check_rankable(
-        db, principal, project, before=before, after=after, to_rank=to_rank, hub_rank=hub_rank
+        db, principal, project, before=before, after=after, to_rank=to_rank, hub_rank=hub_rank,
+        overall=overall,
     )
+    if overall is not None and overall.given:
+        to_rank, hub_rank = await resolve_overall_rank(db, project, band, overall)
     target = ProjectPriority(band)
+    # P67 (ADR 0076): the band's offsets for the continuous numbers in the
+    # response (a re-rank never changes any band's size).
+    sizes = await band_sizes(db)
+    band_offset = sizes.band_offset(target)
+    hub_offset = sizes.hub_band_offset(target, project.hub_id)
 
     order, hubs = await band_order_with_hubs(db, band)
     sent_before, sent_after = before, after
@@ -1050,7 +1149,9 @@ async def confirm_band_rank_move(
     def response(recalc: RecalcStatus, **extra: Any) -> PriorityMoveResponse:
         return PriorityMoveResponse(
             project_id=project.id, priority_before=target, priority_after=target,
-            recalc_status=recalc, band_rank=new_band_rank, hub_rank=new_hub_rank, **{
+            recalc_status=recalc, band_rank=new_band_rank, hub_rank=new_hub_rank,
+            overall_rank=None if new_band_rank is None else new_band_rank + band_offset,
+            hub_overall_rank=None if new_hub_rank is None else new_hub_rank + hub_offset, **{
                 "schedule_run_id": None, "baseline_run_id": None, "task_id": None, **extra,
             },
         )
@@ -1063,7 +1164,8 @@ async def confirm_band_rank_move(
         None if defer else await find_in_flight_run(db, trigger_reason=RANK_TRIGGER_REASON)
     )
     snap = await _rank_snapshot(
-        db, project, band, before=before, after=after, to_rank=to_rank, hub_rank=hub_rank
+        db, project, band, before=before, after=after, to_rank=to_rank, hub_rank=hub_rank,
+        overall=overall,
     )
     if snap.token != preview_token:
         raise _stale()
@@ -1085,6 +1187,7 @@ async def confirm_band_rank_move(
             baseline_id=None,
             requested_rank=to_rank,
             requested_hub_rank=hub_rank,
+            overall=overall,
         )
         await db.commit()
         return response("deferred")
@@ -1119,6 +1222,7 @@ async def confirm_band_rank_move(
         schedule_run_id=run.id,
         requested_rank=to_rank,
         requested_hub_rank=hub_rank,
+        overall=overall,
     )
     await db.flush()
 

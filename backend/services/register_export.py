@@ -184,8 +184,9 @@ def register_cells(
         "current-step": step,
         "steps": (EXCLUDED_PREFIX + ", ".join(excluded)) if excluded else ALL_STEPS_TEXT,
         "priority": (PRIORITY_NOT_APPLICABLE_LABEL if not applicable else _value(row.priority)),
-        "rank": row.hub_rank if applicable else None,
-        "global-rank": row.band_rank if applicable else None,
+        # P67 (ADR 0076 R67-7): the continuous numbers across the bands.
+        "rank": row.hub_overall_rank if applicable else None,
+        "global-rank": row.overall_rank if applicable else None,
         "project-id": str(row.project_id),
     }
 
@@ -214,8 +215,11 @@ async def excluded_steps_by_project(
 
 _WEEK_LABEL = re.compile(r"^w\s*(\d{1,2})\s+(\d{4})$")
 _WEEK_SHORT = re.compile(r"^w\s*(\d{1,2})(?:\s+'(\d{2}))?$")
-#: ADR 0073 (R64-2): steps A–Z (O–Z are added steps).
-_STEP_LEAD = re.compile(r"^(PDD|OEM)\s*-\s*([A-Z])\b", re.IGNORECASE)
+#: ADR 0073 (R64-2): steps A–Z (O–Z are added steps); ADR 0078 (R69-2 as
+#: ruled): a project-only step `PS-<n>` (n >= 1, no leading zero, at most 7 digits).
+_STEP_LEAD = re.compile(
+    r"^(?:(PDD|OEM)\s*-\s*([A-Z])|PS\s*-\s*([1-9][0-9]{0,6}))\b", re.IGNORECASE
+)
 _RANK_TAIL = re.compile(r"(\d{1,4})\s*$")
 
 
@@ -251,13 +255,17 @@ def parse_week(value: Any) -> tuple[int | None, bool]:
 
 
 def parse_step(value: Any) -> tuple[str | None, bool]:
-    """(step code "PDD-C", ok) from "PDD-C · Name" / "PDD-C"; blank -> (None, True)."""
+    """(step code "PDD-C" / "PS-12", ok) from "PDD-C · Name" / "PDD-C" /
+    "PS-12 · Name"; blank -> (None, True). The code always matches
+    `domain_constants.STEP_ID_PATTERN`."""
 
     if value is None or (isinstance(value, str) and not value.strip()):
         return None, True
     m = _STEP_LEAD.match(str(value).strip())
     if not m:
         return None, False
+    if m.group(3) is not None:
+        return f"PS-{m.group(3)}", True
     return f"{m.group(1).upper()}-{m.group(2).upper()}", True
 
 

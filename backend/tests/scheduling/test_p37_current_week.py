@@ -157,6 +157,11 @@ def test_canonical_hash_and_greedy_output_byte_identical_to_pre_p37() -> None:
         assert project.pop("step_pins") == ()
         assert project.pop("actual_end_week") is None  # P53 (R53-2b): omitted at None
         assert project.pop("leader_team") == ()  # P66 (ADR 0075): omitted when empty
+        # P68 / P69 (ADR 0077 / 0078): omitted at their defaults.
+        assert project.pop("step_helpers") == ()
+        assert project.pop("keep_first") is False
+        assert project.pop("extra_steps") == ()
+        assert project.pop("step_order") == ()
         for row in project["step_timing"]:
             assert row.pop("lab_hold_weeks") is None  # P62 (ADR 0071): omitted at None
     for lt in raw["lead_times"]:

@@ -366,6 +366,8 @@ GANTT_STEP_ROW_FIELDS = {
     "passed",
     # P65 (ADR 0074 R65-9): `no_leader`; P66 (ADR 0075 R66-8): the team.
     "leader_team", "no_leader",
+    # P68 (ADR 0077): helpers; P69 (ADR 0078): a project-only step.
+    "helpers", "is_project_step",
 }
 
 

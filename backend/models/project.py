@@ -288,6 +288,16 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         #: no leader). A read-only correlated subquery mapped below the class
         #: (it needs `Project.id`); it loads with the row, like `workflow_id`.
         leaders: Mapped[list[dict[str, str]]]
+        #: P68 (ADR 0077 R68-1): the stored step helpers as served,
+        #: `[{"step_id", "step_name", "engineer_id", "engineer_name",
+        #: "help_days", "unit", "added_week"}]` by (step_id, engineer_id);
+        #: `[]` for none. Read-only correlated subquery, mapped below.
+        step_helpers: Mapped[list[dict[str, object]]]
+        #: P68 (ADR 0077 R68-8 as ruled): the active run's stored
+        #: `multi_resource` for this project, None when the active run has no
+        #: outcome for it (the reader then evaluates the live input,
+        #: `services.multi_resource`). Read-only.
+        multi_resource: Mapped[bool | None]
 
     # --- ADR 0035 (P24-T01): charter fields from the client workbook --------
     #: The workbook's `Plant/OEM`, `Requesting Department` and `Product Type`
@@ -439,3 +449,55 @@ def _map_leaders() -> None:
 
 
 _map_leaders()
+
+
+def _map_step_helpers() -> None:
+    """P68 (ADR 0077): `Project.step_helpers` and `Project.multi_resource`
+    (see the TYPE_CHECKING block), each one correlated subquery loaded with
+    the row, like `leaders`."""
+
+    from sqlalchemy import func
+    from sqlalchemy.dialects.postgresql import aggregate_order_by
+
+    from models.engineer import Engineer
+    from models.project_step_helper import ProjectStepHelper
+    from models.schedule import ScheduleRun, ScheduleRunProjectOutcome
+    from models.workflow import WorkflowStepTemplate
+
+    entry = func.jsonb_build_object(
+        literal("step_id"), ProjectStepHelper.step_id,
+        literal("step_name"), WorkflowStepTemplate.name,
+        literal("engineer_id"), ProjectStepHelper.engineer_id,
+        literal("engineer_name"), Engineer.name,
+        literal("help_days"), ProjectStepHelper.help_days,
+        literal("unit"), ProjectStepHelper.unit,
+        literal("added_week"), ProjectStepHelper.added_week,
+    )  # fmt: skip
+    helpers = (
+        select(
+            func.jsonb_agg(
+                aggregate_order_by(entry, ProjectStepHelper.step_id, ProjectStepHelper.engineer_id)
+            )
+        )
+        .select_from(ProjectStepHelper)
+        .join(Engineer, Engineer.id == ProjectStepHelper.engineer_id)
+        .join(WorkflowStepTemplate, WorkflowStepTemplate.id == ProjectStepHelper.step_id)
+        .where(ProjectStepHelper.project_id == Project.id)
+        .correlate_except(ProjectStepHelper, Engineer, WorkflowStepTemplate)
+        .scalar_subquery()
+    )
+    Project.step_helpers = column_property(func.coalesce(helpers, func.jsonb_build_array()))
+    Project.multi_resource = column_property(
+        select(ScheduleRunProjectOutcome.multi_resource)
+        .join(ScheduleRun, ScheduleRun.id == ScheduleRunProjectOutcome.schedule_run_id)
+        .where(
+            ScheduleRun.is_active.is_(True),
+            ScheduleRunProjectOutcome.project_id == Project.id,
+        )
+        .correlate_except(ScheduleRunProjectOutcome, ScheduleRun)
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
+_map_step_helpers()

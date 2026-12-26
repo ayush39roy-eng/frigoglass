@@ -201,7 +201,12 @@ def member_effort_shares(
 def without_leader_teams(schedule_input: ScheduleInput) -> ScheduleInput:
     """R66-9: the What-if and the plan import use the main leader only, as
     before ADR 0074. Returns `schedule_input` itself when no project carries
-    a team."""
+    a team.
+
+    Superseded for the What-if / plan import by
+    `step_helpers.strip_teams_and_helpers` (ADR 0077 R68-10 as ruled: also
+    strips helpers and sets `keep_first` first). This bare strip does not
+    keep the key-2 position; kept for callers that only want teams removed."""
 
     if not any(p.leader_team for p in schedule_input.projects):
         return schedule_input

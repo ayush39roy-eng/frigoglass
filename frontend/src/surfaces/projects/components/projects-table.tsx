@@ -17,6 +17,7 @@ import { CharterCell } from '@/components/shared/charter-fields';
 import { CHARTER_FIELDS } from '@/components/shared/charter-fields-meta';
 import { ProjectStatusBadge } from '@/components/shared/project-status-badge';
 import { VipToggle } from '@/components/shared/vip-toggle';
+import { MultiResourceBadge } from '@/components/shared/multi-resource-badge';
 import { categoricalRankSoftBg, categoricalRankText, categoryRank } from '@/lib/categorical-palette';
 import type { Hub } from '@/lib/api/reference';
 import { formatInteger } from '@/lib/format';
@@ -31,7 +32,7 @@ import type { EngineerOption } from '@/surfaces/registration/api/engineers-api';
 import { EditableBandRank } from '@/surfaces/registration/components/band-rank-field';
 import { GlobalRankMarker } from '@/components/shared/global-rank-marker';
 import { HubRankFlag } from '@/components/shared/hub-rank-flag';
-import { hubRankScope, rankTooltip } from '@/lib/hub-rank';
+import { hubRankScope, rankFactsOf, rankRangeHint, rankTooltip } from '@/lib/hub-rank';
 
 import {
   fetchRegisterSteps,
@@ -463,6 +464,8 @@ export function ProjectsTable({
                   to={`/projects/${row.project_id}`}
                   subtitle={row.external_code ?? undefined}
                 />
+                {/* P68 (ADR 0077, R68-8): served; scheduled first, like a VIP. */}
+                {row.multi_resource === true ? <MultiResourceBadge countsTowardYear={row.counts_toward_year} /> : null}
                 {row.project_id === highlightId ? (
                   <Badge tone="primary" data-testid="row-highlight-badge">
                     {highlightLabel}
@@ -929,7 +932,7 @@ export function ProjectsTable({
         },
       },
       {
-        // P54 (ADR 0064 R2): served band + rank, "P1 · 3"; editable like the board.
+        // P54 (ADR 0064 R2): served band + rank; editable like the board. P67: continuous numbers.
         id: 'rank',
         header: 'Rank',
         min: 5.5,
@@ -937,24 +940,15 @@ export function ProjectsTable({
         resizable: true,
         sort: { state: rankSort, onToggle: () => setRankSort(nextRankSort) },
         cell: (row) => {
-          // P60 (ADR 0068): the served HUB rank first; the global rank on hover
-          // (and "G16") only without a hub filter.
-          const rank = row.hub_rank ?? null;
+          // P60 (ADR 0068) + P67 (ADR 0076): the served continuous HUB number first;
+          // the overall number on hover (and the globe marker) only without a hub filter.
+          const rank = row.hub_overall_rank ?? null;
           // P57 (ADR 0067): no band, so no rank, for Commercialized / Cancelled.
           if (row.priority === null || rank === null || rowPriorityNotApplicable(row)) return DASH;
           const canMove = canEdit && moveHost !== null && (edit === undefined || edit.isWritable(row));
           const scope = hubRankScope(row.hub, row.priority);
-          const tooltip = rankTooltip(
-            {
-              priority: row.priority,
-              hub: row.hub,
-              hub_rank: rank,
-              hub_band_size: row.hub_band_size,
-              band_rank: row.band_rank,
-              band_size: row.band_size,
-            },
-            hubFiltered,
-          );
+          const facts = rankFactsOf(row, row.priority, row.hub);
+          const tooltip = rankTooltip(facts, hubFiltered);
           return (
             <span className="inline-flex items-center gap-1 text-xs font-semibold tabular-nums text-text" data-testid="rank-cell" data-numeric="">
               <HubRankFlag hub={row.hub} />
@@ -970,13 +964,14 @@ export function ProjectsTable({
                   dense
                   scope={scope}
                   tooltip={tooltip}
+                  hint={rankRangeHint(facts, 'hub')}
                 />
               ) : (
                 <span title={tooltip ?? undefined} data-testid="rank-cell-value">
                   #{rank}
                 </span>
               )}
-              <GlobalRankMarker bandRank={row.band_rank} hidden={hubFiltered} />
+              <GlobalRankMarker rank={row.overall_rank} hidden={hubFiltered} />
             </span>
           );
         },

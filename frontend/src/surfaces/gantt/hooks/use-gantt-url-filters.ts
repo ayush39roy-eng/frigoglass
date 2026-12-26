@@ -54,7 +54,8 @@ export type GanttUrlFilterKey = keyof typeof GANTT_FILTER_PARAMS;
 export type GanttUrlFilters = Pick<GanttFilterState, GanttUrlFilterKey>;
 
 // P64 (ADR 0073, R64-2): a workflow may have steps A..Z (added steps O..Z).
-const STEP_CODE = /^(PDD|OEM)-[A-Z]$/;
+// P69 (ADR 0078, R69-2 as ruled): a project-only step is `PS-<n>`.
+const STEP_CODE = /^((PDD|OEM)-[A-Z]|PS-[1-9][0-9]{0,6})$/;
 
 function raw(params: URLSearchParams, key: string): string {
   return params.getAll(key).join('\u0000');

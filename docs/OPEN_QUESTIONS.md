@@ -1481,3 +1481,41 @@ A leader row records the share of the leader's time given to the project (e.g. 5
 > **Answered 2026-12-13 (owner, ADR 0075):** no % of time. The project's leaders all work on it together, and the step is shorter in proportion. Closed.
 
 > **#8 register addition (2026-12-10, security gate S65-1):** each project's leader schedule (engineer, weeks, % of time) can be read by everyone who can read that project's Workspace. This is per-engineer allocation data, not utilisation, but it should be listed with the other engineer-level personal data in OQ #8.
+
+> **#8 register addition (2026-12-19, P67–P69 security gate, ADR 0077):** step helpers are engineer-level allocation data. (a) `step_helpers` (engineer name, step, amount in weeks/days, `added_week`) is served on ProjectRead, ProjectListItem and the Workspace to everyone who can read the project. (b) The Gantt step row `helpers` serves each booked helper's name, FTE, booked weeks and effort share to every Gantt reader of the project. (c) Helper bookings count in Capacity engineer utilisation, Planning resource load and engineer status like any design booking. (d) A booked helper gains own-assignment read scope on the project (as R65-8). A helper may come from another hub (R68-2), so a hub's readers see that other-hub engineer's allocation on the projects they can read; they see nothing on projects outside their scope (probed 2026-12-19). Covered by the 2026-10-19 resolution; the helper FTE on the Gantt is not used by the UI (security L-1, data minimisation).
+
+### 129
+**Continuous rank: P4 and Q** *(2026-12-18, P67, ADR 0076, non-blocking)*
+
+The continuous numbers run P1 → P2 → P3 → P4 → Q, over ranked projects only. Today P4 / Q projects mostly have no rank. Should P4 be numbered on after P3, or should the numbers stop at P3?
+
+**Assuming until answered:** every ranked project counts, in band order.
+**Who must answer:** owner.
+
+### 130
+**Step helpers: partial weeks, hubs, and the queue jump on existing teams** *(2026-12-18, P68, ADR 0077, non-blocking)*
+
+1. A helper booked for 3 days is booked for that whole week (the planner works in whole weeks), so they can't do other design work that week. Is that acceptable?
+2. Helpers may come from any hub, and their time counts in their own hub's capacity. Is that right?
+3. Every project that already has 2 or more leaders becomes "multi-resource" and now schedules ahead of every non-VIP project. Their plans, and the plans behind them, will move at the next recalculation. Confirm before deploy.
+
+**Assuming until answered:** whole-week booking; any hub; the jump applies to existing teams too.
+**Who must answer:** owner.
+
+### 131
+**Project-only lab steps need a chamber** *(2026-12-18, P69, ADR 0078, non-blocking)*
+
+A lab step added to one project has no chamber that accepts it until a Super Admin ticks one in Chambers, so with weeks > 0 the project is left out (`no_chamber`). Should a project-only lab step instead accept every chamber in the project's lab region by default?
+
+**Assuming until answered:** no chamber by default (same as workflow-wide added steps), with a warning in the dialog.
+**Who must answer:** owner.
+
+### 132
+**Defaults from the scheduler review of helpers and project-only steps** *(2026-12-18, P68/P69, ruling P68-T02, non-blocking)*
+
+1. On a step already in progress, a helper's days count from the later of the step's start and the week the helper was added. Days that have passed are used up.
+2. A lab step added to one project gets its chamber(s) picked by the Admin in the add dialog (otherwise it could never be booked).
+3. In the What-if and the plan import, helpers and extra leaders are not modelled (as today for leader teams), but those projects keep their "schedules first" position so the comparison with the live plan stays fair.
+
+**Assuming until answered:** all three as written.
+**Who must answer:** owner.

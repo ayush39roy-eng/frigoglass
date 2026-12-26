@@ -79,6 +79,7 @@ from services.capacity_supply import round2
 from services.categories import load_catalog
 from services.category_type_filter import any_of, category_type_filter
 from services.hub_scope import global_hub_filter, hub_scope_filter
+from services.multi_resource import served_multi_resource
 from services.plan_clock import PlanClock, get_plan_clock
 from services.priority_capacity_fill import compute_capacity_fill
 from services.project_cards import build_project_cards
@@ -158,6 +159,8 @@ async def get_priority_board(
 
     # P60 (ADR 0068): hub rank over the full band, one windowed query.
     positions = await band_sizes(db)
+    # P68 (ADR 0077 R68-8): the served badge, one pass.
+    multi = await served_multi_resource(db, projects)
     by_column: dict[ProjectPriority, list[PriorityBoardCard]] = {p: [] for p in COLUMN_ORDER}
     design_by_column: dict[ProjectPriority, float] = {p: 0.0 for p in COLUMN_ORDER}
     lab_by_column: dict[ProjectPriority, float] = {p: 0.0 for p in COLUMN_ORDER}
@@ -185,9 +188,12 @@ async def get_priority_board(
                 capacity_fill_reason=row_fill.capacity_fill_reason,
                 hard_gated=card.hard_gated,
                 is_vip=project.is_vip,
+                multi_resource=multi.get(project.id, False),
                 band_rank=project.band_rank,
                 hub_rank=positions.hub_rank(project.id),
                 hub_band_size=positions.hub_band_size(project.id),
+                # P67 (ADR 0076): the continuous numbers, same read.
+                **positions.overall(project.id),
                 frozen=project.frozen,
                 projected_end_week=card.projected_end_week,
                 within_year=card.within_year,

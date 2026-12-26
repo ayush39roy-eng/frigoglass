@@ -40,7 +40,7 @@ from __future__ import annotations
 import dataclasses
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import domain_constants as dc
@@ -50,6 +50,7 @@ from scheduling.effort_split import (
     EffortStepInput,
     apportion_effort,
 )
+from services.band_rank import OVERALL_BAND_ORDER, band_sizes
 from services.plan_import_xlsx import (
     _FROM_OEM,
     _INDIA,
@@ -160,6 +161,11 @@ class RegisterProject:
     plan_step_weeks: Mapping[str, int]
     own_lead: Mapping[str, int]
     started: frozenset[str] = frozenset()
+    #: P67-69-R01 (R69-10): the plan project's first workflow (global) step
+    #: not Done, the start a file project made from this row gets when its
+    #: current step is a project-only `PS-<n>` (a file project has none).
+    #: None = the workflow's first step.
+    global_step_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -169,6 +175,26 @@ class RegisterContext:
     #: A Projects list names the plan's own leaders, so a leader that does not
     #: count in capacity is matched (and kept), never read as missing.
     engineers: tuple[RosterEntry, ...] = ()
+    #: P67 (ADR 0076): priority band -> the ranked projects of every higher
+    #: band (full band, every hub). The "Global rank" cell carries the
+    #: continuous number; the band's offset turns it back into the in-band
+    #: `band_rank` the plan uses. Empty = offset 0.
+    band_offsets: Mapping[str, int] = field(default_factory=dict)
+
+
+def first_open_global_step(
+    step_ids: Sequence[str], progress: Sequence[Any]
+) -> str | None:
+    """P67-69-R01 (R69-10): the first of `step_ids` (workflow steps in
+    order; a project-only `PS-<n>` id is skipped) whose progress is not
+    Done; None when every step is Done or none is given (the workflow's
+    first step is used)."""
+
+    done = {sp.step_id for sp in progress if sp.status == "Done"}
+    for sid in step_ids:
+        if not dc.is_project_step_id(sid) and sid not in done:
+            return sid
+    return None
 
 
 async def build_register_context(
@@ -212,6 +238,7 @@ async def build_register_context(
         eff: dict[str, int] = {}
         own: dict[str, int] = {}
         started: frozenset[str] = frozenset()
+        global_step: str | None = None
         cert = True
         wf_id = _workflow_of(hub)
         if p is not None:
@@ -237,6 +264,10 @@ async def build_register_context(
                         ),
                     )
             started = frozenset(sp.step_id for sp in p.step_progress if sp.status != "Not Started")
+            if wf is not None:
+                global_step = first_open_global_step(
+                    [st.step_id for st in wf.steps], p.step_progress
+                )
         priority = getattr(row.priority, "value", row.priority)
         category = getattr(row.category, "value", row.category)
         out.append(
@@ -262,6 +293,7 @@ async def build_register_context(
                 plan_step_weeks=eff,
                 own_lead=own,
                 started=started,
+                global_step_id=global_step,
             )
         )
     engineers = tuple(
@@ -275,7 +307,10 @@ async def build_register_context(
         for e in sorted(si.engineers, key=lambda e: (e.hub, e.name))
         if e.fte > 0
     )
-    return RegisterContext(projects=tuple(out), engineers=engineers)
+    # P67 (ADR 0076): one full-band read (never hub-scoped), as the download.
+    sizes = await band_sizes(db)
+    offsets = {band.value: sizes.band_offset(band) for band in OVERALL_BAND_ORDER}
+    return RegisterContext(projects=tuple(out), engineers=engineers, band_offsets=offsets)
 
 
 # --- reading -------------------------------------------------------------------------------
@@ -515,6 +550,54 @@ def _step_weeks(
     return weeks, label
 
 
+def _project_step_stage(
+    stage: str,
+    m: RegisterProject | None,
+    wf: str,
+    kind_of_row: str,
+    in_place: bool,
+    simulated: bool,
+    issue: Any,
+) -> str | None:
+    """P67-69-R01 (R69-2, R69-10 as ruled): a current step that is a
+    project-only `PS-<n>`. It is kept only when the row's plan project has
+    that live step as its current step and the row keeps that project in
+    the run (merge mode: "unchanged", or a changed row edited in place).
+    Any other row becomes a file project, which has no project-only steps:
+    a warning (for a row that is simulated), and the plan project's first
+    workflow step not Done (or the workflow's first step). Never an id
+    outside the workflow."""
+
+    keeps = (
+        m is not None
+        and m.in_plan
+        and m.workflow == wf
+        and m.current_step_id == stage
+        and (kind_of_row == "unchanged" or in_place)
+    )
+    fallback = m.global_step_id if m is not None and m.workflow == wf else None
+    shown = fallback or "the first step"
+    if keeps:
+        if simulated:
+            issue(
+                "stage",
+                SEV_INFO,
+                "STAGE_PROJECT_STEP",
+                f"Current step {stage} is a project-only step; the plan project keeps it in "
+                f"merge mode. In file-only mode the row starts at {shown}.",
+            )
+        return stage
+    if simulated:
+        issue(
+            "stage",
+            SEV_WARNING,
+            "STAGE_PROJECT_STEP",
+            f"Current step {stage} is a project-only step, which a file project does not "
+            f"have; {shown} is used.",
+        )
+    return fallback
+
+
 def _map(sheet: _RegisterSheet, ctx: ParseContext, rctx: RegisterContext) -> ParseResult:
     issues: list[ParseIssue] = []
     pool = rctx.engineers or ctx.roster
@@ -534,6 +617,9 @@ def _map(sheet: _RegisterSheet, ctx: ParseContext, rctx: RegisterContext) -> Par
     rows: list[ParsedRow] = []
     matched_engineers: set[str] = set()
     in_place_keys: set[str] = set()
+    wf_step_ids: dict[str, frozenset[str]] = {}
+    for st in ctx.steps:
+        wf_step_ids[st.workflow] = wf_step_ids.get(st.workflow, frozenset()) | {st.step_id}
 
     for file_row, v in sheet.rows:
         key = f"row-{file_row}"
@@ -731,7 +817,13 @@ def _map(sheet: _RegisterSheet, ctx: ParseContext, rctx: RegisterContext) -> Par
                 )
         else:
             stage = m.current_step_id if m is not None else None
-        if stage is not None and not stage.startswith(wf + "-"):
+        # P67-69-R01: a project-only `PS-<n>` is never remapped to a letter;
+        # whether it is kept is decided below, once the row's kind is known.
+        if (
+            stage is not None
+            and not dc.is_project_step_id(stage)
+            and not stage.startswith(wf + "-")
+        ):
             mapped = f"{wf}-{stage[-1]}"
             issue(
                 "stage",
@@ -740,6 +832,20 @@ def _map(sheet: _RegisterSheet, ctx: ParseContext, rctx: RegisterContext) -> Par
                 f"Current step {stage} is mapped to {mapped} ({hub} follows the {wf} workflow).",
             )
             stage = mapped
+        wf_ids = wf_step_ids.get(wf, frozenset())
+        if (
+            stage is not None
+            and not dc.is_project_step_id(stage)
+            and wf_ids
+            and stage not in wf_ids
+        ):
+            issue(
+                "stage",
+                SEV_WARNING,
+                "STAGE_UNKNOWN",
+                f"Current step {stage} is not a step of the {wf} workflow; the first step is used.",
+            )
+            stage = None
 
         # Priority and rank.
         priority: str
@@ -769,6 +875,21 @@ def _map(sheet: _RegisterSheet, ctx: ParseContext, rctx: RegisterContext) -> Par
                     "Rank is not a whole number from 1; it is ignored.",
                 )
                 rank = None
+            elif rank is not None:
+                # P67 (ADR 0076): the cell is the continuous number; the
+                # plan keeps the in-band position.
+                offset = rctx.band_offsets.get(priority, 0)
+                if rank <= offset:
+                    issue(
+                        "priority",
+                        SEV_WARNING,
+                        "RANK_INVALID",
+                        f"Rank {rank} is before {priority}: {priority} ranks start at "
+                        f"{offset + 1}; it is ignored.",
+                    )
+                    rank = None
+                else:
+                    rank -= offset
         elif m is not None and "priority" not in changed:
             rank = m.band_rank if m.band_rank is not None and m.band_rank <= 9999 else None
 
@@ -860,6 +981,10 @@ def _map(sheet: _RegisterSheet, ctx: ParseContext, rctx: RegisterContext) -> Par
             and "current-step" not in changed
             and m.workflow == wf
         )
+        if stage is not None and dc.is_project_step_id(stage):
+            stage = _project_step_stage(
+                stage, m, wf, kind_of_row, in_place, status in _SCHEDULABLE, issue
+            )
         if m is not None and simulated_change:
             issue(
                 "name",
@@ -1163,6 +1288,7 @@ __all__ = [
     "RegisterProject",
     "build_register_context",
     "edits_in_place",
+    "first_open_global_step",
     "parse_register_workbook",
     "plan_overrides",
     "run_plan_import_in_place",

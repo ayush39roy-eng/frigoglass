@@ -5,6 +5,7 @@
 
 import { formatPlanWeek, formatWeek } from '@/lib/format';
 import { leaderTeamText } from '@/lib/leader-team';
+import { PROJECT_STEP_COPY } from '@/lib/project-steps';
 
 import type { GanttStepRow } from '../api/types';
 import { PASSED_STEP_TEXT } from './passed-step';
@@ -43,9 +44,29 @@ export function stepBarTitle(
   if (room !== null) parts.push(room);
   const leaders = leaderTeamPhrase(s);
   if (leaders !== null) parts.push(leaders);
+  // P68 (ADR 0077, R68-9): the helpers the run booked on this design row.
+  const helpers = helpersPhrase(s, fmt);
+  if (helpers !== null) parts.push(helpers);
+  // P69 (ADR 0078): a step of this project only.
+  if (s.is_project_step === true) parts.push(PROJECT_STEP_COPY.tag);
   // P65 (R65-9): a frozen / fixed row covering a week no leader covers.
   if (s.no_leader) parts.push(NO_LEADER_WEEKS_TEXT);
   return parts.join(' · ');
+}
+
+/**
+ * P68 (ADR 0077, R68-9 as ruled): the helpers booked on a design row, in the
+ * served helper order — "Helpers: Ben 2 wk from W31 '27, Chris 1 wk from W31
+ * '27". Served `name`, `weeks_booked` and `from_week` only; null when none.
+ */
+export function helpersPhrase(
+  s: Pick<GanttStepRow, 'helpers'>,
+  fmt: (week: number) => string = formatPlanWeek,
+): string | null {
+  const list = s.helpers;
+  if (!list || list.length === 0) return null;
+  const items = list.map((h) => `${h.name} ${String(h.weeks_booked)} wk from ${fmt(h.from_week)}`);
+  return `${list.length > 1 ? 'Helpers' : 'Helper'}: ${items.join(', ')}`;
 }
 
 /** P65 (ADR 0074, R65-9): hover text for the served `no_leader` flag. */

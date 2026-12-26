@@ -23,6 +23,7 @@ import type {
 } from '@/types/enums';
 import type { Id } from '@/types/common';
 import type { LeaderTeamMember } from '@/lib/leader-team';
+import type { StepHelperRead, StepHelperWrite } from '@/lib/step-helpers';
 
 /** `POST /projects` request body (→ `backend/schemas/project.py::ProjectCreateRequest`).
  *  Only `name` and `hub_id` are required — every other field may be filled in
@@ -82,6 +83,10 @@ export interface ProjectCreateRequest {
    *  combination. On PATCH this is the FULL new set (omit = unchanged; null is a
    *  422). A newly set tag makes the server pre-fill its dimension with 5. */
   scoring_tags?: ScoringTag[];
+  /** P68 (ADR 0077, R68-1…R68-3): the FULL helper list (`[]` = none; omitted =
+   *  unchanged). `base` field `step_helpers` (compared as a set). 422
+   *  `HELPER_*` / `UNKNOWN_HELPER`. The form sends it in edit mode only. */
+  step_helpers?: StepHelperWrite[];
 }
 
 /** `PATCH /projects/{id}` request body (→ `ProjectUpdateRequest`). Partial —
@@ -181,6 +186,26 @@ export interface ProjectRead {
   hub_rank: number | null;
   /** P60: the number of ranked projects of this hub in the band; null with no hub rank. */
   hub_band_size: number | null;
+  /** P67 (ADR 0076 R67-2): read-only, derived. The rank number running on
+   *  across the bands P1, P2, P3, P4, Q (full band, every hub): if P1's last is
+   *  32, P2's first is 33. Null exactly when `band_rank` is null. Shown in place
+   *  of `band_rank` everywhere (the global number, on hover). */
+  overall_rank: number | null;
+  /** P67 (R67-4): this band's range in overall numbers ("P2 ranks are 33–60"). */
+  overall_rank_first: number | null;
+  overall_rank_last: number | null;
+  /** P67 (R67-3): the same inside the project's hub, shown in place of `hub_rank`. */
+  hub_overall_rank: number | null;
+  /** P67 (R67-4): the hub's range in its band, in hub overall numbers. */
+  hub_overall_rank_first: number | null;
+  hub_overall_rank_last: number | null;
+  /** P68 (ADR 0077, R68-1): the helpers on the project's design steps, sorted
+   *  by (step_id, engineer_id). Served; optional on the wire (default []). */
+  step_helpers?: StepHelperRead[];
+  /** P68 (R68-8 as ruled): the project schedules first, like a VIP (a leader
+   *  team of 2+, or a helper on a step with work left). Served from the active
+   *  run; never worked out here. */
+  multi_resource?: boolean;
 }
 
 export type ProjectListItem = ProjectRead;

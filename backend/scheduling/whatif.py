@@ -71,7 +71,7 @@ from scheduling.greedy import (
     is_not_scheduled_priority,
     run_greedy_sgs,
 )
-from scheduling.leaders import without_leader_teams
+from scheduling.step_helpers import strip_teams_and_helpers
 from scheduling.types import (
     ChamberInput,
     EngineerInput,
@@ -220,9 +220,11 @@ class WhatIfBaseline:
         ids = [a.engineer_id for a in self.engineer_active_weeks]
         if len(set(ids)) != len(ids):
             raise ValueError("engineer_active_weeks has a duplicate engineer_id")
-        # ADR 0075 (R66-9): the What-if and the plan import use the main
-        # leader only; every project runs with its single leader.
-        object.__setattr__(self, "schedule", without_leader_teams(self.schedule))
+        # ADR 0075 (R66-9) / ADR 0077 (R68-10 as ruled): the What-if and the
+        # plan import use the main leader only and no helpers; every project
+        # that is multi-resource on the live input keeps its key-2 position
+        # (`keep_first`), so the baseline order equals the live order.
+        object.__setattr__(self, "schedule", strip_teams_and_helpers(self.schedule))
 
 
 @dataclass(frozen=True)

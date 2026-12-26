@@ -8,7 +8,9 @@ import { useCurrentWeek, usePlanYearLabels, useYearEndWeek, yearEndText } from '
 
 import type { GanttProjectRow } from '../api/types';
 import { PASSED_STATUS_LABEL } from '../lib/passed-step';
-import { servedStepInfo, servedStepsByWorkflow } from '../lib/served-steps';
+import { PROJECT_STEP_COPY } from '@/lib/project-steps';
+
+import { PROJECT_STEP_GROUP, servedStepInfo, servedStepsByWorkflow } from '../lib/served-steps';
 import { STEP_COLORS, stepColor, stepTint } from '../lib/step-colors';
 
 /** Hatch swatch (CSS) matching the SVG actual-bar pattern. */
@@ -34,16 +36,27 @@ export function StepColorLegend({ rows }: { rows: readonly GanttProjectRow[] }):
     <div className="flex flex-col gap-1" data-testid="gantt-step-legend" role="group" aria-label="Step colours">
       {groups.map(({ wf, codes }) => (
         <div key={wf} className="flex items-start gap-1">
-        <span className="w-9 shrink-0 pt-px text-2xs font-bold text-text" aria-hidden="true">{wf}</span>
-        <ul className="flex flex-wrap items-center gap-1" aria-label={`${wf} steps`} data-testid={`gantt-step-legend-${wf.toLowerCase()}`}>
+        <span
+          className="w-9 shrink-0 pt-px text-2xs font-bold text-text"
+          aria-hidden="true"
+          title={wf === PROJECT_STEP_GROUP ? PROJECT_STEP_COPY.tagTitle : undefined}
+        >
+          {wf === PROJECT_STEP_GROUP ? 'Own' : wf}
+        </span>
+        <ul
+          className="flex flex-wrap items-center gap-1"
+          aria-label={wf === PROJECT_STEP_GROUP ? `Steps of one project (${PROJECT_STEP_COPY.tag.toLowerCase()})` : `${wf} steps`}
+          data-testid={`gantt-step-legend-${wf.toLowerCase()}`}
+        >
           {codes.map((code) => {
             const name = steps.get(code)?.name ?? code;
             const c = stepColor(code);
+            const own = wf === PROJECT_STEP_GROUP;
             return (
               <li
                 key={code}
                 className="flex min-w-0 items-center gap-1 rounded-sm border border-border bg-surface px-1 py-px text-[0.625rem] leading-4 text-text"
-                title={`${code} · ${name}`}
+                title={own ? `${code} · ${name} · ${PROJECT_STEP_COPY.tag}` : `${code} · ${name}`}
                 data-step={code}
                 data-step-slot={c.slot}
               >

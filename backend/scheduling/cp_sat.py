@@ -135,6 +135,7 @@ from scheduling.greedy import (
     _ResourceState,
     _schedule_one_project,
     apply_eng_conflict_flags,
+    apply_multi_resource_flags,
     not_scheduled_priority_outcome,
     prebook_anchored_steps,
     prepare_run,
@@ -171,7 +172,9 @@ from scheduling.workflow import (
 PRIORITY_OBJECTIVE_WEIGHT: dict[str, int] = {"P1": 4, "P2": 3, "P3": 2, "P4": 1, "Q": 0}
 
 
-def objective_weights(projects: Iterable[ProjectInput]) -> dict[str, int]:
+def objective_weights(
+    projects: Iterable[ProjectInput], schedules_first: Mapping[str, bool] | None = None
+) -> dict[str, int]:
     """Per-project weight of `within_year` in the ADR 0005 primary objective,
     with the ADR 0040 VIP tier on top.
 
@@ -190,12 +193,24 @@ def objective_weights(projects: Iterable[ProjectInput]) -> dict[str, int]:
     warm-start hint), so it may put a lower-ranked project of a band in-year
     ahead of a higher-ranked one. Documented, intentional greedy/CP-SAT
     divergence; do not add the rank here.
+
+    ADR 0077 (as ruled at P68-T02, F6): the bonus tier is key 2,
+    `schedules_first` (is_vip OR multi_resource OR keep_first), read from the
+    run's `RunContext.schedules_first` when given; without it, `is_vip or
+    keep_first` (a caller with no run context). With no VIP, no
+    multi-resource and no `keep_first` project the weights are unchanged.
     """
 
     ordered = sorted(projects, key=lambda p: p.project_id)
+
+    def first(p: ProjectInput) -> bool:
+        if schedules_first is not None and p.project_id in schedules_first:
+            return schedules_first[p.project_id]
+        return p.is_vip or p.keep_first
+
     band = {p.project_id: PRIORITY_OBJECTIVE_WEIGHT.get(p.priority or "Q", 0) for p in ordered}
-    vip_bonus = sum(band[p.project_id] for p in ordered if not p.is_vip) + 1
-    return {p.project_id: band[p.project_id] + (vip_bonus if p.is_vip else 0) for p in ordered}
+    vip_bonus = sum(band[p.project_id] for p in ordered if not first(p)) + 1
+    return {p.project_id: band[p.project_id] + (vip_bonus if first(p) else 0) for p in ordered}
 
 
 #: Pass-1 (ADR 0005 portfolio objective) budget, in CP-SAT *deterministic*
@@ -612,7 +627,8 @@ def run_cp_sat(
 
     # --- Objective (ADR 0005 + presence tie-break) ------------------------------
     _TIEBREAK_SCALE = len(solvable) + 1
-    weights = objective_weights(solvable)  # ADR 0005 bands + ADR 0040 VIP tier
+    # ADR 0005 bands + the ADR 0040 / ADR 0077 key-2 (`schedules_first`) tier.
+    weights = objective_weights(solvable, ctx.schedules_first)
     primary = sum(weights[p.project_id] * project_vars[p.project_id].within_year for p in solvable)
     presence_tiebreak = sum(project_vars[p.project_id].present for p in solvable)
     model.Maximize(_TIEBREAK_SCALE * primary + presence_tiebreak)
@@ -698,6 +714,7 @@ def run_cp_sat(
             )
 
     apply_eng_conflict_flags(outcomes_by_id, state)
+    apply_multi_resource_flags(outcomes_by_id, ctx)
 
     for project in ctx.excluded:
         outcomes_by_id[project.project_id] = _excluded_outcome(project, current_week)
@@ -832,6 +849,11 @@ def _needs_greedy(ctx: RunContext, plan: ProjectPlan, prebooked: dict[str, _Plac
     shared resource state instead."""
 
     if plan.held_step_ids:
+        return True
+    if plan.project.step_helpers or plan.project.extra_steps:
+        # ADR 0077 / 0078 (R68-10 / R69-10 as ruled): a project with helpers
+        # or project-only steps is walked by the shared greedy code, like a
+        # team project (documented path).
         return True
     if plan.project.leader_team:
         # ADR 0075 (documented path, kept from ADR 0074 / MEMORY P65-T02 and

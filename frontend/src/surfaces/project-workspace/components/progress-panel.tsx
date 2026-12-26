@@ -2,6 +2,7 @@ import * as React from 'react';
 import { RefreshCw, Snowflake } from 'lucide-react';
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { helpersOfStep } from '@/lib/step-helpers';
 
 import type { StagePatchRequest, WorkspaceResponse } from '../api/types';
 import type { RecalcState } from '../hooks/use-recalc-flow';
@@ -99,7 +100,13 @@ export function ProgressPanel({ data, canWrite, onSaveStage, recalc }: ProgressP
 
         <ol className="rounded-lg border border-border" aria-label="Workflow stages">
           {stages.map((stage) => (
-            <StageRow key={stage.step_id} stage={stage} canWrite={canEditStages} onSave={onSaveStage} />
+            <StageRow
+              key={stage.step_id}
+              stage={stage}
+              canWrite={canEditStages}
+              onSave={onSaveStage}
+              helpers={helpersOfStep(data.project.step_helpers, stage.step_id)}
+            />
           ))}
         </ol>
       </CardContent>

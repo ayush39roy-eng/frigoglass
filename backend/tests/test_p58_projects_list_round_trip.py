@@ -510,11 +510,13 @@ async def test_p60_hub_rank_is_read_only_and_global_rank_is_the_input(db_session
     async with client_for(db_session) as c:
         wb, ws, headers = _sheet(await _export(c))
         rows = _rows_by_name(ws, headers)
-        # Alpha is alone in P2 (and in its hub there): both ranks are 1.
-        assert (rows["Alpha Cooler"]["Hub rank"], rows["Alpha Cooler"]["Global rank"]) == (1, 1)
+        # Alpha is alone in P2 (and in its hub there). P67 (ADR 0076): the
+        # numbers run on across the bands, and one P1 project (another hub)
+        # comes first, so the global number is 2 and the hub number 1.
+        assert (rows["Alpha Cooler"]["Hub rank"], rows["Alpha Cooler"]["Global rank"]) == (1, 2)
         _set(ws, headers, "Alpha Cooler", "Hub rank", 5)
         hub_only = await parse(c, _save(wb), name="projects-list.xlsx", ctype=XLSX)
-        _set(ws, headers, "Alpha Cooler", "Global rank", 2)
+        _set(ws, headers, "Alpha Cooler", "Global rank", 3)
         global_edit = await parse(c, _save(wb), name="projects-list.xlsx", ctype=XLSX)
     assert hub_only.status_code == 200 and global_edit.status_code == 200
     alpha = {r["name"]: r for r in hub_only.json()["rows"]}["Alpha Cooler"]
@@ -523,7 +525,9 @@ async def test_p60_hub_rank_is_read_only_and_global_rank_is_the_input(db_session
     assert alpha["change_kind"] == "changed"
     got = [(x["field"], x["label"], x["before"], x["after"], x["simulated"])
            for x in alpha["changes"]]  # fmt: skip
-    assert got == [("global-rank", "Global rank", "1", "2", True)]
+    assert got == [("global-rank", "Global rank", "2", "3", True)]
+    # P67: the plan keeps the in-band position (3 - the one P1 project).
+    assert alpha["rank"] == 2
 
 
 async def test_p60_a_pre_adr_0068_file_with_one_rank_column_still_reads(db_session):

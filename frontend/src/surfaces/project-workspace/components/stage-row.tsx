@@ -23,6 +23,8 @@ import {
 } from '@/lib/api/edit-conflict';
 import { apiErrorMessage } from '@/lib/api/error-messages';
 import { formatPlanWeek } from '@/lib/format';
+import { PROJECT_STEP_COPY, stepShortLabel } from '@/lib/project-steps';
+import { helperText, type StepHelperRead } from '@/lib/step-helpers';
 import { useEditConflict } from '@/lib/use-edit-conflict';
 import { useEditSession } from '@/stores/edit-session';
 import { stageStatusLabel, WORKFLOW_STEP_STATUSES, type WorkflowStepStatus } from '@/types/enums';
@@ -87,9 +89,31 @@ export interface StageRowProps {
   stage: WorkspaceStage;
   canWrite: boolean;
   onSave: (stepId: string, body: StagePatchRequest) => Promise<unknown>;
+  /** P68 (ADR 0077): the served helpers of this step (read-only here; edited in the Edit form). */
+  helpers?: readonly StepHelperRead[];
 }
 
-export function StageRow({ stage, canWrite, onSave }: StageRowProps): React.JSX.Element {
+/** P69 (ADR 0078): the served `is_project_step`, as a small tag. */
+function ProjectOnlyTag({ stepId }: { stepId: string }): React.JSX.Element {
+  return (
+    <Badge tone="outline" className="border-dashed" title={PROJECT_STEP_COPY.tagTitle} data-testid={`stage-project-only-${stepId}`}>
+      {PROJECT_STEP_COPY.tag}
+    </Badge>
+  );
+}
+
+/** P68 (ADR 0077): "Helpers: Ben, 2 weeks · Chris, 3 days" — served names and amounts as typed. */
+function StageHelpers({ stepId, helpers }: { stepId: string; helpers: readonly StepHelperRead[] }): React.JSX.Element | null {
+  if (helpers.length === 0) return null;
+  return (
+    <p className="text-2xs text-text-muted" data-testid={`stage-helpers-${stepId}`}>
+      <span className="font-medium text-text">{helpers.length > 1 ? 'Helpers' : 'Helper'}:</span>{' '}
+      {helpers.map((h) => helperText(h)).join(' · ')}
+    </p>
+  );
+}
+
+export function StageRow({ stage, canWrite, onSave, helpers = [] }: StageRowProps): React.JSX.Element {
   const [draft, setDraft] = React.useState<StageDraft>(() => draftOf(stage));
   const [touched, setTouched] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
@@ -111,7 +135,9 @@ export function StageRow({ stage, canWrite, onSave }: StageRowProps): React.JSX.
   const dirty = !sameDraft(draft, serverDraft);
   const invalid = Object.keys(errors).length > 0;
   const idBase = `stage-${stage.step_id}`;
-  const label = `${stage.step_id.slice(-1)}. ${stage.name}`;
+  const short = stepShortLabel(stage.step_id);
+  const label = `${short}. ${stage.name}`;
+  const own = stage.is_project_step === true;
 
   const update = (next: StageDraft) => {
     if (!touched) setStartDraft(serverDraft);
@@ -123,9 +149,10 @@ export function StageRow({ stage, canWrite, onSave }: StageRowProps): React.JSX.
   if (stage.skipped) {
     return (
       <li className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs text-text-muted last:border-0" data-testid={`stage-${stage.step_id}`}>
-        <span className="w-6 font-mono text-2xs">{stage.step_id.slice(-1)}</span>
+        <span className="min-w-6 font-mono text-2xs">{stepShortLabel(stage.step_id)}</span>
         <StepKindBadge kind={stage.kind} compact />
         <span className="flex-1 truncate line-through decoration-border-strong">{stage.name}</span>
+        {stage.is_project_step === true ? <ProjectOnlyTag stepId={stage.step_id} /> : null}
         <Badge
           tone="outline"
           className="border-dashed text-text-subtle"
@@ -219,11 +246,12 @@ export function StageRow({ stage, canWrite, onSave }: StageRowProps): React.JSX.
     <li className="space-y-2 border-b border-border px-3 py-2.5 last:border-0" data-testid={`stage-${stage.step_id}`}>
       {conflict.dialog}
       <div className="flex flex-wrap items-center gap-2">
-        <span className="w-6 font-mono text-2xs text-text-muted">{stage.step_id.slice(-1)}</span>
+        <span className="min-w-6 font-mono text-2xs text-text-muted">{short}</span>
         <StepKindBadge kind={stage.kind} compact />
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-text" title={stage.name}>
           {stage.name}
         </span>
+        {own ? <ProjectOnlyTag stepId={stage.step_id} /> : null}
         <span className="text-2xs text-text-muted" data-numeric="">
           Planned <span className="font-mono text-text">{planned}</span>
         </span>
@@ -234,6 +262,7 @@ export function StageRow({ stage, canWrite, onSave }: StageRowProps): React.JSX.
         ) : null}
         {resource ? <span className="text-2xs text-text-subtle">{resource}</span> : null}
       </div>
+      <StageHelpers stepId={stage.step_id} helpers={helpers} />
 
       {canWrite ? (
         <fieldset className="grid gap-2 sm:grid-cols-[9rem_1fr_8.5rem_8.5rem_7rem]" aria-label={`Progress for ${label}`}>

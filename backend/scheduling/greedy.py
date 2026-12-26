@@ -118,6 +118,22 @@ Progress tail) books every booked member, regardless of conflict. Rows carry
 `leader_team` (R66-8). A single-leader project takes none of these paths
 (R66-4), so every pre-P66 run is byte-identical.
 
+Step helpers (ADR 0077 as ruled at P68-T02, R68-4 ... R68-9;
+`scheduling.step_helpers`): sort key 2 is `schedules_first = is_vip OR
+multi_resource OR keep_first` (`RunContext.schedules_first`, computed once by
+`step_helpers.multi_resource`). A searched design step with usable helpers
+spans the R68-5 `D` and starts at the first week where the leader side is free
+for `D` weeks and every helper is free and supplying for its `B_i` weeks; an In
+Progress / Blocked tail never moves and accepts its helpers in helper order
+(`_accept_tail_helpers`). Rows carry `helpers` / `helper_warnings`; outcomes
+`multi_resource`. A project with no team and no helper is unchanged (I73(g)).
+
+Project-only steps (ADR 0078 as ruled, R69-5 ... R69-7;
+`scheduling.project_steps`): each plan walks its project's own workflow
+(`ProjectPlan.workflow`); a PS lab step's `chamber_ids` widen eligibility in
+the run input only (`RunContext.chambers_by_id`). An invalid project DAG is
+that project's `data_error`.
+
 No DB access, no network access, no filesystem access, no randomness, no
 wall-clock dependence. Every collection this module iterates is explicitly
 sorted before iteration.
@@ -130,7 +146,18 @@ from dataclasses import dataclass, field, replace
 
 import domain_constants as dc
 from scheduling import hubs
-from scheduling.leaders import LeaderTeam, TeamMember
+from scheduling.leaders import LeaderTeam, TeamMember, is_inactive
+from scheduling.project_steps import chambers_with_project_steps
+from scheduling.step_helpers import (
+    HELPER_BUSY,
+    HELPER_UNUSABLE,
+    HelperPlan,
+    helper_bookings,
+    helper_span,
+    helper_weeks_booked,
+    multi_resource,
+    schedules_first,
+)
 from scheduling.types import (
     ChamberInput,
     EngineerInput,
@@ -138,6 +165,8 @@ from scheduling.types import (
     ProjectScheduleOutcome,
     ScheduleInput,
     ScheduleOutput,
+    StepHelperBooking,
+    StepHelperWarning,
     StepSchedule,
     default_categories,
 )
@@ -303,7 +332,9 @@ def year_flags(
 
 
 def _sort_key(
-    project: ProjectInput, category_rank: Mapping[str, int] | None = None
+    project: ProjectInput,
+    category_rank: Mapping[str, int] | None = None,
+    first: bool | None = None,
 ) -> tuple[int, int, int, int, tuple[int, int], int, int, str]:
     """DOMAIN_RULES.md "Scheduling order": frozen desc, `counts_toward_year`
     desc (key 1a, ADR 0056 R42-5), is_vip desc (ADR 0040),
@@ -322,13 +353,21 @@ def _sort_key(
     `A+ → A → B → C → A-OEM → B-OEM → C-OEM`, the pre-P33 order).
 
     This is the only scheduling sort (R36-4): CP-SAT, Monte Carlo, What-if
-    and plan import all take their order from `prepare_run` / this key."""
+    and plan import all take their order from `prepare_run` / this key.
+
+    Key 2 (ADR 0077 as ruled) is `schedules_first` descending: `first`, the
+    run's `step_helpers.schedules_first` (is_vip or multi_resource or
+    keep_first, `RunContext.schedules_first`). A caller with no run context
+    passes None: `is_vip or keep_first` (a project with no team and no helper
+    is never multi-resource)."""
 
     rank = _DEFAULT_CATEGORIES.rank if category_rank is None else category_rank
+    if first is None:
+        first = project.is_vip or project.keep_first
     return (
         0 if project.frozen else 1,
         0 if not project_queue_tier(project) else 1,
-        0 if project.is_vip else 1,
+        0 if first else 1,
         dc.PRIORITY_ORDER.index(project.priority),
         _band_rank_key(project.band_rank),
         dc.SCHEDULABLE_STATUS_ORDER[project.status],
@@ -367,6 +406,10 @@ class _Placement:
     lab_hold_weeks: int | None = None
     # ADR 0075 (R66-8): the row's `leader_team` (None for a single leader).
     leader_team: tuple[TeamMember, ...] | None = None
+    # ADR 0077 (R68-9): the row's `helpers` / `helper_warnings` (an In
+    # Progress / Blocked tail; None when there are none).
+    helpers: tuple[StepHelperBooking, ...] | None = None
+    helper_warnings: tuple[StepHelperWarning, ...] | None = None
 
 
 class _ResourceState:
@@ -462,6 +505,19 @@ def apply_eng_conflict_flags(
             outcomes_by_id[pid] = replace(outcome, eng_conflict=True)
 
 
+def apply_multi_resource_flags(
+    outcomes_by_id: dict[str, ProjectScheduleOutcome], ctx: RunContext
+) -> None:
+    """ADR 0077 (R68-8 as ruled): set `multi_resource=True` on the outcome of
+    every project the run's one function marks so (every outcome kind:
+    scheduled, left out, no_leader, data_error)."""
+
+    for pid in sorted(p for p, flag in ctx.multi_resource.items() if flag):
+        outcome = outcomes_by_id.get(pid)
+        if outcome is not None and not outcome.multi_resource:
+            outcomes_by_id[pid] = replace(outcome, multi_resource=True)
+
+
 @dataclass(frozen=True)
 class RunContext:
     """Validated, pre-analysed input shared by the greedy and CP-SAT solvers."""
@@ -482,6 +538,10 @@ class RunContext:
     not_scheduled: tuple[ProjectInput, ...] = ()
     # ADR 0075: the leader team of every project with one (R66-5).
     teams: Mapping[str, LeaderTeam] = field(default_factory=dict)
+    # ADR 0077 (R68-8 as ruled): `step_helpers.multi_resource` and key 2
+    # `schedules_first` of every schedulable project, computed once.
+    multi_resource: Mapping[str, bool] = field(default_factory=dict)
+    schedules_first: Mapping[str, bool] = field(default_factory=dict)
 
     def team(self, project: ProjectInput) -> LeaderTeam | None:
         return self.teams.get(project.project_id)
@@ -495,7 +555,12 @@ def prepare_run(schedule_input: ScheduleInput) -> RunContext:
     lead_time_table = build_lead_time_table(schedule_input.lead_times)
     categories = category_maps_for(schedule_input, workflows)
     engineers_by_id = {e.engineer_id: e for e in schedule_input.engineers}
-    chambers_by_id = {c.chamber_id: c for c in schedule_input.chambers}
+    # ADR 0078 (R69-7 as ruled): a PS lab step's `chamber_ids` add its id to
+    # those chambers' `allowed_stages`, in the run input only.
+    chambers_by_id = {
+        c.chamber_id: c
+        for c in chambers_with_project_steps(schedule_input.chambers, schedule_input.projects)
+    }
 
     schedulable: list[ProjectInput] = []
     excluded: list[ProjectInput] = []
@@ -529,7 +594,15 @@ def prepare_run(schedule_input: ScheduleInput) -> RunContext:
             workflows[project.workflow_id],
             lead_time_table,
             leader_fte=leader_fte_of(project, fte_by_engineer),
+            current_week=schedule_input.current_week,
+            engineers_by_id=engineers_by_id,
         )
+
+    # ADR 0077 (R68-8 as ruled): the one multi-resource function, and key 2.
+    multi = {
+        p.project_id: multi_resource(p, plans[p.project_id], engineers_by_id) for p in schedulable
+    }
+    first = {p.project_id: schedules_first(p, multi[p.project_id]) for p in schedulable}
 
     return RunContext(
         schedule_input=schedule_input,
@@ -538,13 +611,20 @@ def prepare_run(schedule_input: ScheduleInput) -> RunContext:
         engineers_by_id=engineers_by_id,
         chambers_by_id=chambers_by_id,
         plans=plans,
-        ordered=tuple(sorted(schedulable, key=lambda p: _sort_key(p, categories.rank))),
+        ordered=tuple(
+            sorted(
+                schedulable,
+                key=lambda p: _sort_key(p, categories.rank, first[p.project_id]),
+            )
+        ),
         excluded=tuple(excluded),
         categories=categories,
         not_scheduled=tuple(not_scheduled),
         teams={
             p.project_id: LeaderTeam.of(p, engineers_by_id) for p in schedulable if p.leader_team
         },
+        multi_resource=multi,
+        schedules_first=first,
     )
 
 
@@ -600,6 +680,7 @@ def run_greedy_sgs(schedule_input: ScheduleInput) -> ScheduleOutput:
         outcomes_by_id[project.project_id] = not_scheduled_priority_outcome(project)
 
     apply_eng_conflict_flags(outcomes_by_id, state)
+    apply_multi_resource_flags(outcomes_by_id, ctx)
     by_project_id = sorted(schedule_input.projects, key=lambda p: p.project_id)
     project_outcomes = tuple(outcomes_by_id[p.project_id] for p in by_project_id)
     _ = current_week
@@ -889,18 +970,15 @@ def prebook_anchored_steps(
                 # ADR 0043: `gate` replaces `pred_end + 1`.
                 # ADR 0075 (R66-7): a team's tail runs at its rate F.
                 tail_start = max(current_week, gate, sp.actual_start_week)
-                placement, conflict, over = _book_anchored(
+                placement, conflict, over = _place_tail(
                     ctx,
                     state,
+                    plan,
                     sp,
                     leader,
                     region,
                     tail_start,
-                    tail_start + sp.remaining_span - 1,
-                    project_id=project.project_id,
-                    consume_from=current_week,
                     team=team,
-                    reported_start=sp.actual_start_week,
                 )
                 if placement is None:
                     continue
@@ -1043,6 +1121,133 @@ def _crew_free(
     return team.supplies(weeks) and all(state.engineer_free(eid, weeks) for eid in team.ids)
 
 
+# --- ADR 0077: step helpers (R68-4 ... R68-9 as ruled) ------------------------------
+
+
+def _helper_free(ctx: RunContext, state: _ResourceState, helper: HelperPlan, weeks: range) -> bool:
+    """R68-6: the helper is free (I1) and supplying (R38-1) in every week."""
+
+    eng = ctx.engineers_by_id[helper.engineer_id]
+    return state.engineer_free(helper.engineer_id, weeks) and not any(
+        is_inactive(eng, w) for w in weeks
+    )
+
+
+def _helpers_free(
+    ctx: RunContext, state: _ResourceState, helpers: list[HelperPlan], start: int, span: int
+) -> bool:
+    return all(
+        _helper_free(ctx, state, h, range(start, start + helper_weeks_booked(span, h)))
+        for h in helpers
+    )
+
+
+def _usable_at(
+    sp: StepPlan, earliest_start: int
+) -> tuple[list[HelperPlan], list[StepHelperWarning]]:
+    """R68-4 at the step's real earliest start: the plan's usable helpers that
+    are still usable (no open-ended inactive range starting at or before it),
+    and the plan's warnings plus `helper_unusable` for the rest."""
+
+    usable: list[HelperPlan] = []
+    warnings = list(sp.helper_warnings)
+    for h in sp.helpers:
+        if h.usable_at(earliest_start):
+            usable.append(h)
+        else:
+            warnings.append(StepHelperWarning(h.engineer_id, HELPER_UNUSABLE))
+    return usable, warnings
+
+
+def _warnings_field(warnings: list[StepHelperWarning]) -> tuple[StepHelperWarning, ...] | None:
+    """A row's `helper_warnings`, in helper order (by engineer id within the
+    step); None when empty."""
+
+    return tuple(sorted(warnings, key=lambda w: (w.engineer_id, w.code))) or None
+
+
+def _accept_tail_helpers(
+    ctx: RunContext, state: _ResourceState, plan: ProjectPlan, sp: StepPlan, tail_start: int
+) -> tuple[list[HelperPlan], list[StepHelperWarning], int]:
+    """R68-7 as ruled: an In Progress / Blocked tail starts at the fixed
+    `tail_start` and never moves. Its usable helpers are taken in helper
+    order; helper `i` is accepted when every helper of `A + [i]` is free and
+    supplying on `t .. t + B_j - 1` with `B_j` from `D' = R68-5(r, A + [i])`,
+    else it is left out with `helper_busy`. Adding a helper never raises `D`,
+    so an accepted helper stays free and the result is unique. Returns
+    `(accepted, warnings, D)`."""
+
+    assert plan.leader_rate is not None
+    usable, warnings = _usable_at(sp, tail_start)
+    accepted: list[HelperPlan] = []
+    for h in usable:
+        trial = [*accepted, h]
+        span = helper_span(sp.remaining, plan.leader_rate, trial)
+        if _helpers_free(ctx, state, trial, tail_start, span):
+            accepted = trial
+        else:
+            warnings.append(StepHelperWarning(h.engineer_id, HELPER_BUSY))
+    return accepted, warnings, helper_span(sp.remaining, plan.leader_rate, accepted)
+
+
+def _book_helpers(
+    state: _ResourceState, bookings: tuple[StepHelperBooking, ...], project_id: str
+) -> None:
+    for b in bookings:
+        state.book_engineer(
+            b.engineer_id, range(b.from_week, b.from_week + b.weeks_booked), project_id
+        )
+
+
+def _place_tail(
+    ctx: RunContext,
+    state: _ResourceState,
+    plan: ProjectPlan,
+    sp: StepPlan,
+    leader: EngineerInput,
+    region: str,
+    tail_start: int,
+    *,
+    team: LeaderTeam | None,
+) -> tuple[_Placement | None, bool, bool]:
+    """An In Progress / Blocked tail with work left (DOMAIN_RULES progress;
+    ADR 0032 / R66-7: `remaining_span` weeks from `tail_start`, booked
+    regardless of conflict, shown from `actual_start_week`). ADR 0077
+    (R68-7 as ruled): with usable helpers it spans `D` over the accepted
+    helpers, who are booked on their first `B_j` weeks."""
+
+    project_id = plan.project.project_id
+    span = sp.remaining_span
+    accepted: list[HelperPlan] = []
+    warnings = list(sp.helper_warnings)
+    if sp.helpers:
+        accepted, warnings, span = _accept_tail_helpers(ctx, state, plan, sp, tail_start)
+    placement, conflict, over = _book_anchored(
+        ctx,
+        state,
+        sp,
+        leader,
+        region,
+        tail_start,
+        tail_start + span - 1,
+        project_id=project_id,
+        consume_from=ctx.schedule_input.current_week,
+        team=team,
+        reported_start=sp.actual_start_week,
+    )
+    if placement is None or not (accepted or warnings):
+        return placement, conflict, over
+    bookings: tuple[StepHelperBooking, ...] = ()
+    if accepted:
+        assert plan.leader_rate is not None
+        bookings = helper_bookings(sp.remaining, plan.leader_rate, span, tail_start, accepted)
+        _book_helpers(state, bookings, project_id)
+    placement = replace(
+        placement, helpers=bookings or None, helper_warnings=_warnings_field(warnings)
+    )
+    return placement, conflict, over
+
+
 # --- Phase 2 / 4: per-project walk -------------------------------------------------
 
 
@@ -1096,7 +1301,14 @@ def _schedule_one_project(
         pinned: bool = False,
         hold: int | None = None,
         crew: tuple[TeamMember, ...] | None = None,
+        helpers: tuple[StepHelperBooking, ...] | None = None,
+        helper_warnings: tuple[StepHelperWarning, ...] | None = None,
+        default_warnings: bool = True,
     ) -> None:
+        if helper_warnings is None and default_warnings and not skipped:
+            # ADR 0077: the plan's warnings (unusable / leader / used up, or
+            # `helper_ignored_fixed` on a frozen or pinned step with work).
+            helper_warnings = _warnings_field(list(sp.helper_warnings))
         ends[sp.step.step_id] = end
         starts[sp.step.step_id] = start
         # R40-7: a pinned step passes on max(end, release).
@@ -1117,6 +1329,25 @@ def _schedule_one_project(
             lab_hold_weeks=hold,
             passed=sp.passed and not skipped,
             leader_team=crew,
+            helpers=helpers,
+            helper_warnings=helper_warnings,
+        )
+
+    def emit_placement(sp: StepPlan, pl: _Placement, *, pinned: bool = False) -> None:
+        emit(
+            sp,
+            pl.start_week,
+            pl.end_week,
+            pl.engineer_id,
+            pl.chamber_id,
+            pinned=pinned,
+            hold=pl.lab_hold_weeks,
+            crew=pl.leader_team,
+            helpers=pl.helpers,
+            helper_warnings=pl.helper_warnings,
+            # A tail placement carries its own warnings (or none); a fixed
+            # Done / pinned placement takes the plan's.
+            default_warnings=pl.helpers is None and pl.helper_warnings is None,
         )
 
     release = frontier - 1
@@ -1159,17 +1390,7 @@ def _schedule_one_project(
                 left_out = True
                 break
             if sid in prebooked:
-                pl = prebooked[sid]
-                emit(
-                    sp,
-                    pl.start_week,
-                    pl.end_week,
-                    pl.engineer_id,
-                    pl.chamber_id,
-                    pinned=True,
-                    hold=pl.lab_hold_weeks,
-                    crew=pl.leader_team,
-                )
+                emit_placement(sp, prebooked[sid], pinned=True)
                 continue
             placement, conflict, over = _book_anchored(
                 ctx,
@@ -1189,29 +1410,11 @@ def _schedule_one_project(
                 break
             eng_conflict |= conflict
             overlap |= over
-            emit(
-                sp,
-                placement.start_week,
-                placement.end_week,
-                placement.engineer_id,
-                placement.chamber_id,
-                pinned=True,
-                hold=placement.lab_hold_weeks,
-                crew=placement.leader_team,
-            )
+            emit_placement(sp, placement, pinned=True)
             continue
 
         if sid in prebooked:
-            pl = prebooked[sid]
-            emit(
-                sp,
-                pl.start_week,
-                pl.end_week,
-                pl.engineer_id,
-                pl.chamber_id,
-                hold=pl.lab_hold_weeks,
-                crew=pl.leader_team,
-            )
+            emit_placement(sp, prebooked[sid])
             continue
 
         if not frozen and sp.status == STATUS_DONE:
@@ -1235,15 +1438,7 @@ def _schedule_one_project(
                 break
             eng_conflict |= conflict
             overlap |= over
-            emit(
-                sp,
-                placement.start_week,
-                placement.end_week,
-                placement.engineer_id,
-                placement.chamber_id,
-                hold=placement.lab_hold_weeks,
-                crew=placement.leader_team,
-            )
+            emit_placement(sp, placement)
             continue
 
         if not frozen and sp.status in (STATUS_IN_PROGRESS, STATUS_BLOCKED):
@@ -1262,33 +1457,15 @@ def _schedule_one_project(
                 )
                 continue
             tail_start = max(current_week, gate, sp.actual_start_week)
-            placement, conflict, over = _book_anchored(
-                ctx,
-                state,
-                sp,
-                leader,
-                region,
-                tail_start,
-                tail_start + sp.remaining_span - 1,
-                project_id=project.project_id,
-                consume_from=current_week,
-                team=team,
-                reported_start=sp.actual_start_week,
+            placement, conflict, over = _place_tail(
+                ctx, state, plan, sp, leader, region, tail_start, team=team
             )
             if placement is None:
                 left_out, no_chamber_step_id = True, sid
                 break
             eng_conflict |= conflict
             overlap |= over
-            emit(
-                sp,
-                placement.start_week,
-                placement.end_week,
-                placement.engineer_id,
-                placement.chamber_id,
-                hold=placement.lab_hold_weeks,
-                crew=placement.leader_team,
-            )
+            emit_placement(sp, placement)
             continue
 
         # --- Not Started (or frozen): place per the Booking rules -----------------
@@ -1306,14 +1483,23 @@ def _schedule_one_project(
         if kind == "design":
             # ADR 0075 (R66-5 / R66-7): a team books every booked member.
             crew_ids = team.ids if team is not None else (leader.engineer_id,)
+            usable: list[HelperPlan] = []
+            warnings = list(sp.helper_warnings)
+            if not frozen and sp.helpers:
+                # ADR 0077 (R68-4 / R68-5 / R68-6 as ruled): usable at the real
+                # earliest start; the step waits for every helper.
+                assert plan.leader_rate is not None
+                usable, warnings = _usable_at(sp, w)
+                duration = helper_span(sp.duration, plan.leader_rate, usable)
             if frozen:
                 for eid in crew_ids:
                     eng_conflict |= state.book_engineer(
                         eid, range(w, w + duration), project.project_id
                     )
             else:
-                while w + duration <= horizon and not _crew_free(
-                    state, leader, team, range(w, w + duration)
+                while w + duration <= horizon and not (
+                    _crew_free(state, leader, team, range(w, w + duration))
+                    and _helpers_free(ctx, state, usable, w, duration)
                 ):
                     w += 1
                 if w + duration > horizon:
@@ -1321,7 +1507,22 @@ def _schedule_one_project(
                     break
                 for eid in crew_ids:
                     state.book_engineer(eid, range(w, w + duration), project.project_id)
-            emit(sp, w, w + duration - 1, leader.engineer_id, None, crew=team_row)
+            bookings: tuple[StepHelperBooking, ...] = ()
+            if usable:
+                assert plan.leader_rate is not None
+                bookings = helper_bookings(sp.duration, plan.leader_rate, duration, w, usable)
+                _book_helpers(state, bookings, project.project_id)
+            emit(
+                sp,
+                w,
+                w + duration - 1,
+                leader.engineer_id,
+                None,
+                crew=team_row,
+                helpers=bookings or None,
+                helper_warnings=_warnings_field(warnings),
+                default_warnings=False,
+            )
 
         elif kind == "lab":
             # ADR 0071 (R62-0 / R62-4 / R62-5): the step spans `duration` weeks
@@ -1373,17 +1574,7 @@ def _schedule_one_project(
         # emitted (their capacity is already consumed).
         for sid in plan.workflow.walk_order:
             if sid in prebooked and sid not in steps_out:
-                pl = prebooked[sid]
-                emit(
-                    plan.steps[sid],
-                    pl.start_week,
-                    pl.end_week,
-                    pl.engineer_id,
-                    pl.chamber_id,
-                    pinned=sid in pins,
-                    hold=pl.lab_hold_weeks,
-                    crew=pl.leader_team,
-                )
+                emit_placement(plan.steps[sid], prebooked[sid], pinned=sid in pins)
 
     manual_overlap = False
     if pins:

@@ -424,6 +424,7 @@ Sort all projects by, in order:
 1a. *(2026-11-17, ADR 0056 R42-5; binding once P42-T02 lands)* `counts_toward_year` descending:
     queued P3 (In Queue) projects walk after every counting project. See "Priority band meaning".
 2. `is_vip` descending: a VIP project schedules before every non-VIP one, whatever its band
+   *(Amended 2026-12-18, ADR 0077, ruling P68-T02: key 2 is `schedules_first = is_vip OR multi_resource OR keep_first` descending.)*
    *(2026-10-22, ADR 0040)*
 3. Priority: `P1 → P2 → P3 → P4 → Q`
 3a. *(2026-11-15, ADR 0050, R36-1..R36-10)* `band_rank` ascending, NULL last: the planner-set
@@ -2522,3 +2523,69 @@ A project's leaders all work on it together. More leaders make the design steps 
   - For every design run row with `leader_team`, every listed member is booked in every week of the span, and no engineer is on two design steps in one week (I1).
   - The span (`end − start + 1`) is `ceil(d / Σ fte)` for non-fixed rows. The stored `duration_weeks` is the effort `d`.
   - A project with a team of 0 or 1 gives the same rows as before ADR 0074.
+
+## Continuous rank (ADR 0076, owner 2026-12-18)
+
+Rank numbers run on across bands: if P1's last is 32, P2's first is 33. Only the served and typed number changes; `band_rank` storage, the scheduling order and I37 are unchanged.
+
+### Rules
+
+- **R67-1 (band order).** Bands in order: P1, P2, P3, P4, Q. Only ranked projects (`band_rank IS NOT NULL`) count, over the full band (every hub, never hub-scoped).
+- **R67-2 (overall rank).** `overall_rank = band_rank + Σ size(b)` over every band `b` before the project's band.
+- **R67-3 (hub overall rank).** `hub_overall_rank = hub_rank + Σ hub_size(b, hub)` over every band `b` before the project's band, counting the same hub's ranked projects only.
+- **R67-4 (range).** Every ranked row serves `overall_rank_first/last` (its band's range in overall numbers) and `hub_overall_rank_first/last` (its hub's range in its band). A band of a hub with no projects has no range.
+- **R67-5 (unranked).** A project with `band_rank = NULL` serves NULL for all six fields and shifts nobody.
+- **R67-6 (write).** The rank writes (`POST /projects/{id}/band-rank[/preview]` with `to_rank` / hub rank, the registration form, the register grid) also accept `to_overall_rank` or `to_hub_overall_rank`. The server converts to the in-band position and applies the existing ADR 0050 / 0068 move. A number outside the project's own band range gives 422 `RANK_OUTSIDE_BAND` with the range in the message. Sending more than one of the rank fields gives 422. The board's relative drag is unchanged.
+- **R67-7 (display).** Every surface that shows a rank shows the overall numbers, under the ADR 0068 display rule (hub number first, global on hover; hub number only with a hub filter). Exports' "Hub rank" / "Global rank" columns carry the overall numbers.
+
+### Invariant
+
+- **I72.** Over the ranked projects sorted by (band order, `band_rank`), `overall_rank` is exactly 1..N with no gap. Per hub, `hub_overall_rank` sorted the same way is exactly 1..N_hub. A rank write never changes any project's scheduling key.
+
+## Step helpers and multi-resource priority (ADR 0077, owner 2026-12-18)
+
+> **Amended 2026-12-18 by the workflow-auditor ruling P68-T02** (MEMORY "[2026-12-18] P68-T02 (workflow-auditor): ruling on ADR 0077 / 0078"). Its replacement text for R68-1, R68-2 (append), R68-4…R68-10, R68-11 (append), I71 / I21 span clauses, I73 and "Scheduling order" key 2 (`schedules_first = is_vip OR multi_resource OR keep_first`, read by I30 / I37a / I51 / R42-9 and the CP-SAT objective) **binds and supersedes** the text below where they differ. Its three defaults are adopted pending owner confirmation (OQ #132): tail help counts from `added_week`; What-if / plan import keep the live key-2 order (`keep_first`).
+
+An Admin or Super Admin can put extra engineers ("helpers") on one design step of a project for a number of weeks or days. The helper speeds that step up. A project with more than one resource is scheduled first, like a VIP.
+
+### Rules
+
+- **R68-1 (shape).** A helper is `(project_id, step_id, engineer_id, help_days, unit)`. `unit` is `weeks` or `days`; `help_days` is 1..520 (weeks are stored × 5; a typed week amount is 1..104). One row per (project, step, engineer). At most 8 helpers per step.
+- **R68-2 (eligibility).** The step must be of kind `design` (422 `HELPER_STEP_NOT_DESIGN`) and belong to the project. The engineer must be active (422 `HELPER_INACTIVE`), not a member of the project's leader team (422 `HELPER_IS_LEADER`), and not listed twice on the step (422 `HELPER_DUPLICATE`). Any hub is allowed: a helper may come from another hub.
+- **R68-3 (who and where).** Helpers are written through the project's normal edit path (registration Edit form and project PATCH, `step_helpers: [{step_id, engineer_id, amount, unit}]`, the full list replacing the old one; and the Workspace step list), by whoever may edit the project's details, with the same RBAC, hub scoping, `base` field-conflict check (ADR 0059), audit (`project.update` with old/new helpers) and recalc-on-save.
+- **R68-4 (contribution).** A helper of FTE `h` with `n` help days contributes up to `h × n/5` weeks of effort. A helper with FTE ≤ 0, or absent from the scheduler input, contributes nothing and is not booked (warning `helper_unusable` on the row, not an error).
+- **R68-5 (span).** For a searched design step with remaining effort `d` and leader team FTE `F` (ADR 0075; `F` = the single leader's FTE for a team of one), the span is the smallest integer `D ≥ 1` with `F·D + Σ_helpers h·min(D, n/5) ≥ d`. Exact decimals. With no usable helper, `D = ceil(d/F)` (R66-5 unchanged). A 0-effort step stays skipped and books nobody.
+- **R68-6 (booking).** Helper `i` is booked for weeks `s .. s + B_i − 1` where `B_i = ceil(min(D, n_i/5))`. The step starts at the first week `s ≥` its earliest start where every leader member is free and supplying for `s..s+D−1` and every usable helper is free and supplying (R38-1) for their `B_i` weeks (I1). A partly used week is booked whole.
+- **R68-7 (fixed rows).** Frozen, Done and pinned rows ignore helpers: no helper is booked and the span is unchanged. An In Progress tail applies R68-5/R68-6 to its remaining effort from its fixed start week; if a helper is busy then, the tail does not move, and the helper is left out of that tail (warning `helper_busy`).
+- **R68-8 (multi-resource).** A project is `multi_resource` when its leader team has 2 or more members (ADR 0075), or it has at least one helper on a step that is not Done, not excluded and has effort > 0. Scheduling key 2 becomes `(is_vip OR multi_resource)` descending. Keys 1 and 1a still come first; inside the group the usual keys 3–7 apply. Served on project reads, the board, the register and the Gantt as `multi_resource: bool`, shown as a "Multi-resource" badge with "schedules first".
+- **R68-9 (run rows).** A design run row stores `helpers: [{engineer_id, fte, weeks_booked, effort}]` for the helpers booked, NULL when none. Load per engineer per week: a helper's effort (`h × min(D, n/5)`) spread evenly over their booked weeks; the leader team's share is `d − Σ helper effort`, split by R66-8. The row total stays `d`. Capacity, Planning resource load, engineer status, the Gantt tooltip and the exports read helpers from the row.
+- **R68-10 (demand, What-if, import, CP-SAT).** Run-independent demand (I25) is unchanged (hub-level). The What-if and the plan import strip helpers (as teams, R66-9), so `multi_resource` there reads only the stripped input. CP-SAT sends helper projects through the greedy fallback.
+- **R68-11 (deactivation).** Deactivating an engineer removes them from every open project's helper list silently, in the same transaction (audit `cause = "engineer_deactivated"`), and dispatches a run under the existing R38 condition.
+- **R68-12 (removal of the step's work).** When the step becomes Done, excluded or 0 weeks, its helpers stay stored but no longer count (not booked, not multi-resource).
+
+### Invariant
+
+- **I73.** For every design run row with `helpers`: each listed helper is booked in exactly the first `weeks_booked` weeks of the span; no engineer (leader or helper) is on two design steps in one week (I1); the span is the smallest `D` meeting R68-5 for non-fixed rows; and every `multi_resource` project precedes every project that is neither VIP nor multi-resource and shares keys 1 and 1a. A portfolio with no team and no helper gives the same rows as before ADR 0077.
+
+## Project-only steps (ADR 0078, owner 2026-12-18)
+
+> **Amended 2026-12-18 by the workflow-auditor ruling P68-T02** (same MEMORY entry). Its replacement text for R69-2, R69-3 (append: non-empty predecessors, lab `chamber_ids`, warnings), R69-4 (append), R69-5 (incl. the R64-4 amendment: per-project row order), R69-6, R69-7, R69-8 (append), R69-9, R69-10 and I74 **binds and supersedes** the text below where they differ. Default adopted pending owner confirmation (OQ #132): the Admin picks the chamber(s) of a project-only lab step (`chamber_ids`); this replaces the OQ #131 assumption.
+
+An Admin or Super Admin can add a step to one project. It works like a workflow-wide added step (ADR 0073), but only that project has it, and it can be edited and removed.
+
+### Rules
+
+- **R69-1 (who).** `POST /projects/{id}/steps`, `PATCH /projects/{id}/steps/{step_id}`, `DELETE /projects/{id}/steps/{step_id}`: whoever may edit the project's details (Admin, Super Admin), with hub scoping. Audit `project_step.add` / `.update` / `.remove`.
+- **R69-2 (id).** `PS-<n>`, `n` from a database sequence, never reused. Stored as a `workflow_step_templates` row with `project_id` set. Every step-id pattern accepts `PS-[0-9]{1,7}`.
+- **R69-3 (fields).** `name` 1..200, trimmed, unique among the project's live steps (case-insensitive; 422 `DUPLICATE_STEP_NAME`); `code` optional as R64-3; `kind`; `insert_after_step_id` (a step of the project); `predecessor_ids` (default `[insert_after_step_id]`); `successor_ids` (default: the project's steps whose predecessors include the "after" step); `weeks` 0..104 (default 0); for lab, `lab_hold_weeks` NULL or 0..weeks.
+- **R69-4 (global readers).** Every reader of the workflow template (Workflow Settings, lead times, the template editor, apply, the global add step's letter and order, category change, registration copies) reads `project_id IS NULL` only. A project-only step never gets lead-time rows. The `(workflow_id, sequence_order)` unique key and the 1..26 check apply to global rows only.
+- **R69-5 (project rows).** The project's step row is created with `plan_weeks = weeks`, `plan_gap_weeks = 0`, Not Started, `sequence_order = after + 1`; the project's later rows shift by +1 in the same transaction. No other field of any other row is written. It is outside the effort split (split weight 0, as R64-6/R64-8).
+- **R69-6 (precedence).** The project's DAG = the workflow DAG + the project-only steps' predecessors + each project-only step added to its successors' predecessors, for this project only. Checked over the result: no cycle (422 `CYCLE`), no self-reference, ids within the project, a successor may not also be a predecessor.
+- **R69-7 (scheduling).** As R64-9 / R64-10: by kind, design books the leader team (and may take helpers, ADR 0077), lab needs a chamber whose `allowed_stages` list the id (none by default → LEFT_OUT `no_chamber` when weeks > 0; the dialog warns), elapsed books nothing, 0 weeks is skipped at `max(predecessor end)`.
+- **R69-8 (edit).** Name, code, weeks, lab hold weeks, predecessors and successors can be edited (same checks). Kind can't be changed once the step has progress. Changing the project's category or applying a template keeps the project-only step and its weeks.
+- **R69-9 (remove).** Remove deletes the project's step row and its pins, timing and helpers for that step, takes the step out of the successors' extra predecessors, sets `removed_at` on the template row, shifts later rows −1, audits, and recalculates. Stored runs keep their rows (I14). A step with actuals or progress can still be removed; the dialog warns.
+- **R69-10 (limit, What-if, import).** At most 10 live project-only steps per project (422 `PROJECT_STEP_LIMIT`). The What-if keeps them; the Excel plan import ignores them; CP-SAT sends such projects through greedy.
+
+### Invariant
+
+- **I74.** Adding a project-only step with 0 weeks and the default precedence leaves that project's schedule unchanged (every other step's start/end, engineer, chamber, and the completion week) and never changes any other project's input. Removing it restores the project's input to what it was before the add (apart from progress made on it).

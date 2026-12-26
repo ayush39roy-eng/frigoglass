@@ -124,6 +124,20 @@ export interface GanttStepRow {
   /** P65 (ADR 0074, R65-9): a frozen / fixed row whose span covers a week no
    *  leader covers (that week books nobody). Served; the hover text says so. */
   no_leader: boolean;
+  /** P69 (ADR 0078): a project-only step (`PS-<n>`) of this project. Served. */
+  is_project_step?: boolean;
+  /** P68 (ADR 0077, R68-9 as ruled): the helpers the run booked on this design
+   *  row, in helper order; null when none. The hover text lists them. */
+  helpers?: GanttStepHelper[] | null;
+}
+
+/** P68 (R68-9): one helper booked on a design run row. */
+export interface GanttStepHelper {
+  engineer_id: string;
+  name: string;
+  /** The first booked week. */
+  from_week: number;
+  weeks_booked: number;
 }
 
 /** P66 (R66-8): one member of a step's leader team. */
@@ -217,6 +231,8 @@ export interface GanttProjectRow {
    *  year after the plan year — "Finishes {year} — check leader load".
    *  Display only; never a scheduler input (I63). */
   far_finish?: boolean;
+  /** P68 (ADR 0077, R68-8): more than one resource, scheduled first like a VIP. Served. */
+  multi_resource?: boolean;
   steps: GanttStepRow[];
 }
 

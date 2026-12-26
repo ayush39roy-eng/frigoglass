@@ -125,20 +125,33 @@ def test_new_fields_default_to_empty_and_false() -> None:
     names = [f.name for f in dataclasses.fields(ProjectInput)]
     # P53 (R53-2b): `actual_end_week` follows, last.
     # P66 (ADR 0075): `leader_team` follows, last (replaces ADR 0074's schedule).
-    assert names[-3:] == ["step_pins", "actual_end_week", "leader_team"]
+    # P68 / P69 (ADR 0077 / 0078): the helper and project-step fields follow, last.
+    assert names[-7:] == [
+        "step_pins",
+        "actual_end_week",
+        "leader_team",
+        "step_helpers",
+        "keep_first",
+        "extra_steps",
+        "step_order",
+    ]
     # P62 (ADR 0071): `lab_hold_weeks` follows the P40 flags; P63 (ADR 0072):
     # `passed` follows it; P66 (ADR 0075): `leader_team`, then the retired
     # ADR 0074 `no_leader`, last.
-    assert [f.name for f in dataclasses.fields(StepSchedule)][-6:] == [
+    # P68 (ADR 0077): `helpers`, `helper_warnings` follow, last.
+    assert [f.name for f in dataclasses.fields(StepSchedule)][-8:] == [
         "pinned",
         "manual_overlap",
         "lab_hold_weeks",
         "passed",
         "leader_team",
         "no_leader",
+        "helpers",
+        "helper_warnings",
     ]
-    # P42 (ADR 0056): `not_scheduled_priority` / `counts_toward_year` follow.
-    assert [f.name for f in dataclasses.fields(ProjectScheduleOutcome)][-4:-2] == [
+    # P42 (ADR 0056): `not_scheduled_priority` / `counts_toward_year` follow;
+    # P68 (ADR 0077): `multi_resource`, last.
+    assert [f.name for f in dataclasses.fields(ProjectScheduleOutcome)][-5:-3] == [
         "manual_overlap",
         "pin_lapsed",
     ]
@@ -157,6 +170,8 @@ def test_canonical_input_omits_empty_step_pins_and_keeps_a_set_one() -> None:
         proj.pop("band_rank")
         proj.pop("actual_end_week")  # P53 (R53-2b): omitted at None
         proj.pop("leader_team")  # P66 (ADR 0075): omitted when empty
+        for key in ("step_helpers", "keep_first", "extra_steps", "step_order"):
+            proj.pop(key)  # P68 / P69 (ADR 0077 / 0078): omitted at defaults
     for eng in raw["engineers"]:
         eng.pop("inactive_weeks")  # P65 (ADR 0074): omitted when empty
     for lt in raw["lead_times"]:
@@ -177,11 +192,13 @@ def test_canonical_output_omits_the_p40_flags_at_their_defaults() -> None:
         del o["manual_overlap"], o["pin_lapsed"]
         # P42 (ADR 0056): omitted at their defaults too.
         del o["not_scheduled_priority"], o["counts_toward_year"]
+        del o["multi_resource"]  # P68 (ADR 0077): omitted at False
         for s in o["steps"]:
             del s["pinned"], s["manual_overlap"]
             del s["lab_hold_weeks"]  # P62 (ADR 0071): omitted at None
             del s["passed"]  # P63 (ADR 0072): omitted at False
             del s["leader_team"], s["no_leader"]  # P66 (ADR 0075): at defaults
+            del s["helpers"], s["helper_warnings"]  # P68 (ADR 0077): at None
     assert data == raw
     pinned_out, _ = _run(_si(_project(step_pins=(_pin("PDD-E", 20, 23),))))
     pdata = canonical_schedule_output_asdict(pinned_out)["project_outcomes"][0]

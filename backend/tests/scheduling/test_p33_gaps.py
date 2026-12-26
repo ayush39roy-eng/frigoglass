@@ -674,6 +674,9 @@ def test_canonical_schedule_input_asdict_omits_p33_defaults() -> None:
     del raw["projects"][0]["step_pins"]  # P40 (R40-12): omitted when empty
     del raw["projects"][0]["actual_end_week"]  # P53 (R53-2b): omitted when None
     del raw["projects"][0]["leader_team"]  # P66 (ADR 0075): omitted when empty
+    # P68 / P69 (ADR 0077 / 0078, I73(g) / I74(e)): omitted at their defaults.
+    for key in ("step_helpers", "keep_first", "extra_steps", "step_order"):
+        del raw["projects"][0][key]
     for eng in raw["engineers"]:
         del eng["inactive_weeks"]  # P65 (ADR 0074): omitted when empty
     for row in raw["projects"][0]["step_timing"]:

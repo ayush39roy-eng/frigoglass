@@ -42,10 +42,11 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import domain_constants as dc
 from models.audit import AuditLogEntry
 from models.enums import WorkflowStepStatus
 from models.project import Project, workflow_id_for_hub
-from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate
+from models.workflow import GLOBAL_TEMPLATE, ProjectWorkflowStep, WorkflowStepTemplate
 from services.step_pin_clear import clear_pin_on_repoint
 from services.template_copy import (
     CopyChanges,
@@ -86,7 +87,7 @@ async def sync_project_steps(
         (
             await db.execute(
                 select(WorkflowStepTemplate)
-                .where(WorkflowStepTemplate.workflow_id == workflow_id)
+                .where(WorkflowStepTemplate.workflow_id == workflow_id, GLOBAL_TEMPLATE)
                 .order_by(WorkflowStepTemplate.sequence_order)
             )
         )
@@ -108,8 +109,17 @@ async def sync_project_steps(
         .scalars()
         .all()
     )
+    # ADR 0078 (R69-8): a project-only step's row is the project's own; it
+    # is never re-pointed or re-copied here (a workflow change is refused
+    # while the project has one, 422 `PROJECT_STEPS_PRESENT`).
+    own_rows = [row for row in existing if dc.is_project_step_id(row.step_template_id)]
+    existing = [row for row in existing if not dc.is_project_step_id(row.step_template_id)]
     foreign = [row for row in existing if row.step_template_id not in template_ids]
-    repointed: set[int] = set()
+    if foreign and own_rows:
+        raise WorkflowChangeWithProgress(
+            "The project's workflow would change, but it has project-only steps."
+        )
+    repointed: set[str] = set()
     if foreign:
         if any(row.status != WorkflowStepStatus.NOT_STARTED for row in existing):
             raise WorkflowChangeWithProgress(
@@ -169,11 +179,14 @@ async def sync_project_steps(
             # the caller re-derives it (`services.project_effort`).
             row.effort_weeks = None
             # P33 (OR-5): and so did its template copy; re-copied below.
-            repointed.add(row.sequence_order)
+            repointed.add(target.id)
 
-    present = {row.sequence_order for row in existing}
+    # By step id, not by `sequence_order`: a project-only step (ADR 0078)
+    # shifts the project's later rows, so its row order is not the
+    # template's.
+    present = {row.step_template_id for row in existing}
     for t in templates:
-        if t.sequence_order not in present:
+        if t.id not in present:
             db.add(
                 ProjectWorkflowStep(
                     project_id=project.id,
@@ -186,24 +199,26 @@ async def sync_project_steps(
             )
     await db.flush()
 
-    rows_now = (
-        (
+    rows_now = [
+        r
+        for r in (
             await db.execute(
                 select(ProjectWorkflowStep).where(ProjectWorkflowStep.project_id == project.id)
             )
         )
         .scalars()
         .all()
-    )
+        if not dc.is_project_step_id(r.step_template_id)
+    ]
     for row in rows_now:
         row.duration_weeks = lead_times.get(row.step_template_id, 0)
     # P33: created rows take their first copy (not a change); re-pointed
     # rows, and on a category change every not-reached row, are re-copied.
-    copy_template([r for r in rows_now if r.sequence_order not in present], template)
-    to_recopy = {id(r): r for r in rows_now if r.sequence_order in repointed}
+    copy_template([r for r in rows_now if r.step_template_id not in present], template)
+    to_recopy = {id(r): r for r in rows_now if r.step_template_id in repointed}
     if recopy_template:
         predecessors = {t.id: tuple(t.predecessor_ids or ()) for t in templates}
-        kept = [r for r in rows_now if r.sequence_order in present]
+        kept = [r for r in rows_now if r.step_template_id in present]
         for r in not_reached_rows(kept, predecessors):
             to_recopy[id(r)] = r
     changes = copy_template(sorted(to_recopy.values(), key=lambda r: r.sequence_order), template)

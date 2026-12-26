@@ -329,23 +329,26 @@ export function PriorityBoardView({
       const target = { projectId: card.project_id, projectName: card.name, priority: band, status: card.status };
       setOverrides((cur) => ({ ...cur, [card.project_id]: { priority: band, placement } }));
       // P60 (ADR 0068): with a hub filter the dropped position is a hub rank → `{ hub_rank }`.
+      // The drop stays relative (ADR 0076 leaves it unchanged); only the copy shows
+      // the continuous numbers (P67), read off the served `hub_overall_rank` / `overall_rank`.
       const hubRank = hubFiltered ? hubRankForPlacement(column.cards, card.project_id, placement) : null;
       if (hubRank !== null) {
         const scope = hubRankScope(card.hub, band);
-        const where = rankPositionCopy(hubRank, scope);
+        const shown = hubRankForPlacement(column.cards, card.project_id, placement, 'hub_overall_rank');
+        const where = rankPositionCopy(shown, scope);
         setAnnouncement(`${card.name} dropped at ${where}. Confirm the move.`);
         host.requestRankMove(target, { hub_rank: hubRank }, {
-          position: hubRank,
-          fromPosition: card.hub_rank,
+          position: shown,
+          fromPosition: card.hub_overall_rank,
           scope,
           onSettled: rankSettled(item, where),
         });
         return;
       }
-      const position = positionForPlacement(column.cards, card.project_id, placement);
+      const position = positionForPlacement(column.cards, card.project_id, placement, 'overall_rank');
       const where = rankPositionCopy(position, columnName(band));
       setAnnouncement(`${card.name} dropped at ${where}. Confirm the move.`);
-      host.requestRankMove(target, placement, { position, fromPosition: card.band_rank, onSettled: rankSettled(item, where) });
+      host.requestRankMove(target, placement, { position, fromPosition: card.overall_rank, onSettled: rankSettled(item, where) });
     },
     [host, hubFiltered, rankSettled],
   );
@@ -358,11 +361,13 @@ export function PriorityBoardView({
   const rankTo = React.useCallback(
     (item: DisplayCard, toRank: number) => {
       const { card, servedPriority: band } = item;
-      // P60 (ADR 0068): ↑ / ↓ / typed edit the HUB rank (the rank shown) → `{ hub_rank }`.
-      const from = card.hub_rank ?? null;
+      // P60 (ADR 0068) + P67 (ADR 0076): ↑ / ↓ / typed edit the continuous HUB
+      // number (the rank shown) → `{ to_hub_overall_rank }`; the server converts it
+      // and answers 422 `RANK_OUTSIDE_BAND` outside the hub's range.
+      const from = card.hub_overall_rank ?? null;
       if (!host || from === null || item.pending || !Number.isSafeInteger(toRank) || toRank < 1 || toRank === from) return;
       const column = columnOf(band);
-      const shown = column ? displayPlacementForHubRank(column.cards, card.project_id, toRank) : null;
+      const shown = column ? displayPlacementForHubRank(column.cards, card.project_id, toRank, 'hub_overall_rank') : null;
       const scope = hubRankScope(card.hub, band);
       const where = rankPositionCopy(toRank, scope);
       setLift(null);
@@ -373,7 +378,7 @@ export function PriorityBoardView({
       setAnnouncement(`${card.name}: move to ${where}. Confirm the move.`);
       host.requestRankMove(
         { projectId: card.project_id, projectName: card.name, priority: band, status: card.status },
-        { hub_rank: toRank },
+        { to_hub_overall_rank: toRank },
         { position: toRank, fromPosition: from, scope, onSettled: rankSettled(item, where) },
       );
     },
@@ -486,13 +491,13 @@ export function PriorityBoardView({
 
   // ---- keyboard (pick up with Space/Enter; Left/Right choose a column, Up/Down a position in
   // the own column (P36, D36-4); Space/Enter drops; Escape cancels) ----
-  /** "position 2 in P1" for a keyboard index, from the served band_ranks (copy only). */
+  /** "position 34 in P2" for a keyboard index, from the served overall numbers (copy only, P67). */
   const keyboardPosition = React.useCallback(
     (column: DisplayColumn, projectId: string, index: number): string => {
       const dragged = column.cards.findIndex((c) => c.card.project_id === projectId);
       const placement = index === dragged ? null : placementForSlot(column.cards, slotForIndex(index, dragged), projectId);
-      const own = column.cards[dragged]?.card.band_rank ?? null;
-      const position = placement ? positionForPlacement(column.cards, projectId, placement) : own;
+      const own = column.cards[dragged]?.card.overall_rank ?? null;
+      const position = placement ? positionForPlacement(column.cards, projectId, placement, 'overall_rank') : own;
       return rankPositionCopy(position ?? index + 1, columnName(column.priority));
     },
     [],

@@ -40,7 +40,7 @@ from schemas.delivery import (
 )
 from services.active_run import step_kinds_for_run
 from services.priority_applicability import effective_priority
-from services.run_row_leaders import row_engineer_spans
+from services.run_row_leaders import row_engineer_spans, row_helpers
 
 #: R53-2 copy of a `beyond_horizon` row.
 BEYOND_HORIZON_COPY = "Cannot be scheduled within {n} years — check resources"
@@ -239,6 +239,7 @@ class _RowView:
     end_week: int
     leader_segments: Any
     leader_team: Any
+    helpers: Any = None
 
 
 async def run_leader_tails(
@@ -264,6 +265,7 @@ async def run_leader_tails(
                 ScheduleRunProjectStep.start_week,
                 ScheduleRunProjectStep.leader_segments,
                 ScheduleRunProjectStep.leader_team,
+                ScheduleRunProjectStep.helpers,
             ).where(
                 ScheduleRunProjectStep.schedule_run_id == run.id,
                 or_(
@@ -276,20 +278,21 @@ async def run_leader_tails(
     ).all()
     design_rows: list[tuple[str, int]] = []
     latest: dict[uuid.UUID, tuple[int, uuid.UUID]] = {}
-    for pid, step_id, eid, end_week, skipped, start_week, segments, team in steps:
+    for pid, step_id, eid, end_week, skipped, start_week, segments, team, helpers in steps:
         if skipped or kinds.get(step_id) != WorkflowStepKind.DESIGN:
             continue
         # ADR 0074 (R65-8): each segment's leader up to its own last week;
         # ADR 0075 (R66-8): every team member to the row's end (the main
         # leader first, so it stays the project's latest leader).
-        spans = [
-            (e, to)
-            for e, _, to in row_engineer_spans(
-                _RowView(eid, start_week, end_week, segments, team)
-            )
-        ]
+        view = _RowView(eid, start_week, end_week, segments, team, helpers)
+        spans = [(e, to) for e, _, to in row_engineer_spans(view)]
+        # ADR 0077 (R68-9): a helper's booked weeks count toward its own
+        # tail, but a helper never becomes the project's leader.
+        helper_ids = {h for h, _f, _n, _x in row_helpers(view)}
         for leader, last in spans:
             design_rows.append((str(leader), last))
+            if leader in helper_ids:
+                continue
             if pid not in latest or last > latest[pid][0]:
                 latest[pid] = (last, leader)
     outcomes = (

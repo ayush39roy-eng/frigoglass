@@ -111,7 +111,34 @@ export const API_ERROR_MESSAGES: Record<string, string> = {
   // P36-R03: 503 + Retry-After 5 while another priority / rank write holds the
   // band-rank lock (API_CONTRACT_P36 §5). Nothing was written; the user retries.
   BAND_RANK_BUSY: BAND_RANK_BUSY_MESSAGE,
+  // P67 (ADR 0076 R67-6): a typed rank outside the project's own band. The
+  // server's `detail` names the range ("P2 ranks are 33–60") and is preferred
+  // (see DETAIL_FIRST_CODES); this is the fallback without one.
+  RANK_OUTSIDE_BAND:
+    "That rank is outside this project's priority band. Type a number inside the band's range, or change the priority to move it to another band.",
+  RANK_AND_HUB_RANK: 'Give one rank only. Reload the page and try again.',
+  // P68 (ADR 0077, R68-1 / R68-2): step helpers (`step_helpers` on create / PATCH).
+  HELPER_AMOUNT_RANGE: 'A helper amount must be 1 to 104 weeks, or 1 to 520 days.',
+  HELPER_DUPLICATE: 'The same engineer is listed twice on one step. Remove the duplicate row.',
+  HELPER_LIMIT: 'A step can have at most 8 helpers.',
+  HELPER_STEP_NOT_DESIGN: 'Helpers can only be added to a design step of this project.',
+  UNKNOWN_HELPER: 'That engineer no longer exists. Reload the page and choose again.',
+  HELPER_INACTIVE: 'One of the helpers is inactive. Choose an active engineer.',
+  HELPER_IS_LEADER: 'This engineer already leads the project, so they cannot also be a helper. Choose someone outside the leader team.',
+  // P69 (ADR 0078, R69-3 … R69-10): project-only steps (`/projects/{id}/steps`).
+  PROJECT_STEP_LIMIT: 'This project already has 10 steps of its own, so no more can be added. Remove one first.',
+  PROJECT_STEP_NO_CHAMBER: 'Choose at least one chamber for this lab step. Without a chamber it cannot be booked, and the whole project would be left out of the plan.',
+  CHAMBER_NOT_IN_REGION: "Each chamber must be in the project's lab region and listed once.",
+  CHAMBERS_NOT_LAB: 'Chambers can only be chosen for a lab step.',
+  PROJECT_STEP_HAS_HELPERS: 'This step has helpers, so it must stay a design step. Remove its helpers in the Edit form first.',
+  PROJECT_STEP_HAS_PROGRESS: 'Progress is recorded on this step, so its kind cannot change.',
+  PROJECT_STEPS_PRESENT: "This project has steps of its own, and the new hub uses the other workflow. Remove the project's own steps first, then change the hub.",
+  PROJECT_STEP_NOT_FOUND: 'That step is no longer on this project. Reload the page.',
 };
+
+/** Codes whose server `detail` is more useful than the fixed copy (it names
+ *  the exact range); the fixed copy is the fallback without a detail. */
+const DETAIL_FIRST_CODES: ReadonlySet<string> = new Set(['RANK_OUTSIDE_BAND']);
 
 
 
@@ -140,6 +167,7 @@ export function apiErrorMessage(err: unknown, fallback: string): string {
   if (err.status === 429) return rateLimitedMessage(err.retryAfterSeconds);
   const known = err.code ? API_ERROR_MESSAGES[err.code] : undefined;
   const detail = flattenDetail(err.detail);
+  if (known && err.code && DETAIL_FIRST_CODES.has(err.code)) return detail ?? known;
   if (known) {
     // Field-level detail adds information for the two multi-field codes.
     return (err.code === 'STAGE_INCONSISTENT' || err.code === 'BAD_CALENDAR') && detail ? `${known} ${detail}` : known;

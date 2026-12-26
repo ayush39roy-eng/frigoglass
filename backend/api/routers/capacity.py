@@ -956,7 +956,7 @@ async def engineer_utilization(
                 cells = booked[eid]
                 for week, value in weekly.items():
                     cells[week] += value
-                if not step.leader_segments and not step.leader_team:
+                if not step.leader_segments and not step.leader_team and not step.helpers:
                     # Unchanged single-leader total (the row's effort).
                     totals[eid] += step.duration_weeks
                 else:

@@ -69,6 +69,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import domain_constants as dc
 from api.db import get_db
 from api.deps import get_current_principal, principal_can, require_permission
 from api.errors import HTTP_422, CodedHTTPException, field_error
@@ -119,6 +120,7 @@ from schemas.project import (
 from services.active_run import get_active_run
 from services.audit_helpers import project_audit_state
 from services.band_rank import (
+    OVERALL_RANK_FIELDS,
     BandSizes,
     band_sizes,
     lock_band_ranks,
@@ -147,6 +149,7 @@ from services.engineer_status import (
     record_leader_change,
 )
 from services.hub_scope import global_hub_filter, hub_scope_filter, is_hub_in_scope
+from services.multi_resource import served_multi_resource
 from services.plan_clock import PlanClock, get_plan_clock
 from services.plan_clock import now as plan_clock_now
 from services.priority_applicability import priority_applicable, priority_filter_predicate
@@ -159,6 +162,7 @@ from services.priority_move import (
     ensure_priority_move_allowed,
 )
 from services.priority_preview import (
+    OverallRankRequest,
     confirm_band_rank_move,
     confirm_priority_move,
     preview_band_rank_move,
@@ -191,6 +195,18 @@ from services.project_leaders import (
     take_team_write,
     team_audit_value,
     write_team,
+)
+from services.project_only_steps import live_project_step_count
+from services.project_step_helpers import (
+    HELPERS_FIELD,
+    check_helpers,
+    drop_leader_helpers,
+    helpers_audit_value,
+    load_helpers,
+    normalise_base,
+    project_design_step_ids,
+    take_helpers_write,
+    write_helpers,
 )
 from services.project_steps import WorkflowChangeWithProgress, sync_project_steps
 from services.rate_limit import TokenBucketLimiter
@@ -366,11 +382,20 @@ def project_read_for(
         name: getattr(project, name)
         for name in ProjectRead.model_fields
         if name not in FINANCIAL_FIELD_NAMES
-        and name not in ("band_size", "hub_rank", "hub_band_size")
+        and name
+        not in ("band_size", "hub_rank", "hub_band_size", *OVERALL_RANK_FIELDS, "multi_resource")
     }
     return with_band_size(
         ProjectRead.model_validate({**data, **dict.fromkeys(FINANCIAL_FIELD_NAMES)}), sizes
     )
+
+
+async def with_multi_resource[R: ProjectRead](db: AsyncSession, read: R, project: Project) -> R:
+    """P68 (ADR 0077 R68-8): `read` with its served `multi_resource` (the
+    active run's outcome, else the live input, `services.multi_resource`)."""
+
+    multi = await served_multi_resource(db, [project])
+    return read.model_copy(update={"multi_resource": multi.get(project.id, False)})
 
 
 def refuse_hidden_financials(
@@ -430,6 +455,12 @@ async def _lock_project_row_for_base(
         leader_ids.add(updates["leader_engineer_id"])
     # P66 (ADR 0075 R66-3): every member of a written leader team.
     leader_ids.update(updates.get(TEAM_FIELD) or ())
+    # P68 (ADR 0077): every engineer of a written helper list.
+    leader_ids.update(
+        uuid.UUID(str(h["engineer_id"]))
+        for h in (updates.get(HELPERS_FIELD) or ())
+        if isinstance(h, Mapping) and "engineer_id" in h
+    )
     if (
         "status" in updates
         and project.status in CLOSED_STATUSES
@@ -498,9 +529,10 @@ async def project_conflicts(
     pid = str(project.id)
     requested: dict[str, Any] = dict(updates)
     flat_base: dict[str, Any] = {
-        k: v for k, v in base.items() if k not in ("step_exclusions", TEAM_FIELD)
+        k: v for k, v in base.items() if k not in ("step_exclusions", TEAM_FIELD, HELPERS_FIELD)
     }
     team_conflicts = await _team_conflicts(db, project, base, updates)
+    team_conflicts.extend(await _helpers_conflicts(db, project, base, updates))
     step_current: dict[str, Any] = {}
     wants_steps = step_edits is not None and (
         ("step_exclusions" in base and step_edits.exclusions)
@@ -585,6 +617,43 @@ async def _team_conflicts(
             your_value=wanted,
             current_value=stored,
             refs=(AuditRef("Project", str(project.id), _team_changed),),
+            hub_id=project.hub_id,
+        )
+    ]
+
+
+def _helpers_changed(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> bool:
+    """P68: an audit row whose `step_helpers` changed."""
+
+    if not isinstance(after, Mapping) or HELPERS_FIELD not in after:
+        return False
+    old = before.get(HELPERS_FIELD) if isinstance(before, Mapping) else None
+    return bool(old != after[HELPERS_FIELD])
+
+
+async def _helpers_conflicts(
+    db: AsyncSession, project: Project, base: Mapping[str, Any], updates: Mapping[str, Any]
+) -> list[FieldConflict]:
+    """P68 (ADR 0077 R68-3, ADR 0059): `base.step_helpers` against the stored
+    helpers, as a set of `{step_id, engineer_id, amount, unit}`. No conflict
+    when the request asks for exactly the stored list, or the stored list is
+    still `base`."""
+
+    if HELPERS_FIELD not in base or HELPERS_FIELD not in updates:
+        return []
+    stored = helpers_audit_value(await load_helpers(db, project.id))
+    wanted = normalise_base(updates[HELPERS_FIELD])
+    if wanted == stored or normalise_base(base[HELPERS_FIELD]) == stored:
+        return []
+    return [
+        FieldConflict(
+            entity="project",
+            entity_id=str(project.id),
+            label=project.name,
+            field=HELPERS_FIELD,
+            your_value=wanted,
+            current_value=stored,
+            refs=(AuditRef("Project", str(project.id), _helpers_changed),),
             hub_id=project.hub_id,
         )
     ]
@@ -678,9 +747,14 @@ async def list_projects(
     # P54 (ADR 0064 R1): read-only `band_rank` / `band_size`; one grouped
     # count for the whole page (full band, all hubs), never per row.
     sizes = await band_sizes(db)
+    rows = list(result.scalars().all())
+    # P68 (ADR 0077 R68-8): the served badge, one pass for the page.
+    multi = await served_multi_resource(db, rows)
     return [
-        with_band_size(ProjectListItem.model_validate(p), sizes)
-        for p in result.scalars().all()
+        with_band_size(ProjectListItem.model_validate(p), sizes).model_copy(
+            update={"multi_resource": multi.get(p.id, False)}
+        )
+        for p in rows
     ]
 
 
@@ -692,7 +766,9 @@ async def get_project(
 ) -> ProjectRead:
     project = await _get_project_or_404(db, project_id, current_user)
     # P54 (ADR 0064 R1): the registration form's "Rank in P1: n of m".
-    return with_band_size(ProjectRead.model_validate(project), await band_sizes(db))
+    return await with_multi_resource(
+        db, with_band_size(ProjectRead.model_validate(project), await band_sizes(db)), project
+    )
 
 
 @router.get("/{project_id}/hard-gate-status", response_model=HardGateStatus)
@@ -800,6 +876,13 @@ async def create_project(
         data.pop("leader_engineer_id", None)
     team = take_team_write(data, None)
     data.setdefault("leader_engineer_id", None)
+    # P68 (ADR 0077 R68-3): the helpers of the new project (popped: not a
+    # `Project` column). 422 shape codes before anything is locked.
+    if "step_helpers" in body.model_fields_set and body.step_helpers is None:
+        raise CodedHTTPException(
+            HTTP_422, "NULL_NOT_ALLOWED", f"{HELPERS_FIELD} may not be null"
+        )
+    helpers_wanted = take_helpers_write(data)
     if team is not None and team_sent:
         body_leader = data["leader_engineer_id"]
     else:
@@ -844,10 +927,28 @@ async def create_project(
     # for an inactive engineer.
     # P66 (R66-2): every member of a sent team `FOR SHARE` (with the main
     # leader, R38-5), then the member checks.
-    team_engineers = (
-        await lock_engineers(db, team, share=True) if team_sent and team else {}
+    helper_engineer_ids = {w.engineer_id for w in helpers_wanted or ()}
+    locked_engineers = (
+        await lock_engineers(
+            db, {*(team if team_sent and team else ()), *helper_engineer_ids}, share=True
+        )
+        if (team_sent and team) or helper_engineer_ids
+        else {}
     )
+    team_engineers = {
+        e: locked_engineers[e]
+        for e in (team if team_sent and team else ())
+        if e in locked_engineers
+    }
     await check_leader_write(db, None, {"leader_engineer_id": body_leader})
+    if helpers_wanted:
+        # R68-2: design steps of the new project's workflow; not a leader.
+        check_helpers(
+            helpers_wanted,
+            steps=await project_design_step_ids(db, None, workflow_id_for_hub(hub.is_oem)),
+            engineers=locked_engineers,
+            team=(team if team is not None else ([body_leader] if body_leader else [])),
+        )
     if team_sent and team:
         check_team_members(
             team,
@@ -877,6 +978,9 @@ async def create_project(
     if team_sent and team is not None and len(team) >= 2:
         await db.flush()
         await write_team(db, project.id, team)
+    if helpers_wanted:
+        await db.flush()
+        await write_helpers(db, project.id, helpers_wanted, week=clock.week)
     # ADR 0038: every tag of a new project is a not-set -> set transition.
     await apply_tag_prefill(
         db, project, before=[], after=project.scoring_tags, principal=current_user
@@ -906,13 +1010,20 @@ async def create_project(
                 TEAM_FIELD: team_audit_value(
                     team if team is not None else ([body_leader] if body_leader else [])
                 ),
+                **(
+                    {HELPERS_FIELD: helpers_audit_value(helpers_wanted)}
+                    if helpers_wanted
+                    else {}
+                ),
             },
         )
     )
     await db.commit()
     await db.refresh(project)
     # P54 (ADR 0064 R1): read-only `band_rank` / `band_size`.
-    return with_band_size(ProjectRead.model_validate(project), await band_sizes(db))
+    return await with_multi_resource(
+        db, with_band_size(ProjectRead.model_validate(project), await band_sizes(db)), project
+    )
 
 
 @router.patch("/{project_id}", response_model=ProjectRead)
@@ -984,7 +1095,9 @@ async def update_project(
     else:
         await db.commit()
     await db.refresh(project)
-    return project_read_for(project, current_user, await band_sizes(db))
+    return await with_multi_resource(
+        db, project_read_for(project, current_user, await band_sizes(db)), project
+    )
 
 
 def ensure_may_cancel(
@@ -1086,7 +1199,7 @@ async def stage_project_update(
             )
 
     for key in ("name", "hub_id", "status", "delay_weeks", "carry_over",
-                "certification_testing_required", "scoring_tags", TEAM_FIELD):
+                "certification_testing_required", "scoring_tags", TEAM_FIELD, HELPERS_FIELD):
         if key in updates and updates[key] is None:
             raise CodedHTTPException(
                 HTTP_422, "NULL_NOT_ALLOWED", f"{key} may not be null"
@@ -1097,6 +1210,10 @@ async def stage_project_update(
     # `LEADER_TEAM_TOO_LARGE` / `LEADER_DUPLICATE` / `LEADER_IDS_MISMATCH`).
     stored_team = await load_team(db, project.id, project.leader_engineer_id)
     team = take_team_write(updates, project.leader_engineer_id)
+    # P68 (ADR 0077 R68-3): the FULL new helper list (None = not touched);
+    # popped here (not a `Project` column). 422 `HELPER_AMOUNT_RANGE` /
+    # `HELPER_DUPLICATE` / `HELPER_LIMIT` before anything is locked.
+    helpers_wanted = take_helpers_write(updates)
 
     # ADR 0015: the priority is applied last, as a priority move.
     new_priority: ProjectPriority | None = updates.pop("priority", project.priority)
@@ -1146,10 +1263,34 @@ async def stage_project_update(
     actual_end_error = _actual_end_before_start(project, updates)
     if actual_end_error is not None:
         raise actual_end_error
+    # ADR 0078 (R69-8 as ruled): a workflow change is refused while the
+    # project has live project-only steps (their predecessors would point at
+    # steps of the old workflow).
+    if target_hub.is_oem != current_hub.is_oem and await live_project_step_count(
+        db, project.id
+    ):
+        raise CodedHTTPException(
+            HTTP_422,
+            "PROJECT_STEPS_PRESENT",
+            [
+                field_error(
+                    "hub_id",
+                    "This project has project-only steps. Remove them before moving it "
+                    "to a hub with another workflow.",
+                )
+            ],
+        )
 
     # P66 (R66-2, R38-5): every member of the written team `FOR SHARE`
-    # (with the main leader, in id order) before the checks.
-    team_engineers = await lock_engineers(db, team, share=True) if team else {}
+    # (with the main leader, in id order) before the checks. P68: and every
+    # helper of the written helper list, in the same id-ordered lock.
+    helper_engineer_ids = {w.engineer_id for w in helpers_wanted or ()}
+    locked_engineers = (
+        await lock_engineers(db, {*(team or ()), *helper_engineer_ids}, share=True)
+        if team or helper_engineer_ids
+        else {}
+    )
+    team_engineers = {e: locked_engineers[e] for e in (team or ()) if e in locked_engineers}
     # P38 (I42, R38-4): before anything is written.
     await check_leader_write(db, project, updates)
     target_category_for_team = (
@@ -1172,6 +1313,19 @@ async def stage_project_update(
         # R38-4 for the other members of a stored team on a reopen.
         await check_reopen_team_active(db, project, stored_team)
     team_changed = team is not None and list(team) != list(stored_team)
+    # P68 (ADR 0077 R68-2): the helpers against the target workflow's steps
+    # (and the project's own), the locked engineers and the team after this
+    # write.
+    if helpers_wanted is not None:
+        check_helpers(
+            helpers_wanted,
+            steps=await project_design_step_ids(
+                db, project.id, workflow_id_for_hub(target_hub.is_oem)
+            ),
+            engineers=locked_engineers,
+            team=team if team is not None else stored_team,
+        )
+    stored_helpers = await load_helpers(db, project.id)
 
     target_category = updates["category"] if "category" in updates else project.category
     mismatch = _category_mismatch(target_hub, target_category, await load_catalog(db))
@@ -1289,6 +1443,31 @@ async def stage_project_update(
         await write_team(db, project.id, team)
         project.schedule_stale = True
         schedule_inputs_changed = True
+    helpers_before = helpers_audit_value(stored_helpers)
+    helpers_after = helpers_before
+    if helpers_wanted is not None or (team_changed and stored_helpers) or (
+        workflow_changes and stored_helpers
+    ):
+        # P68 (ADR 0077): the helper rows under the project row lock (after
+        # the engineers', R38-5).
+        await db.execute(
+            select(Project.id).where(Project.id == project.id).with_for_update()
+        )
+        week = (clock if clock is not None else plan_clock_now()).week
+        if helpers_wanted is not None:
+            helpers_changed = await write_helpers(db, project.id, helpers_wanted, week=week)
+        elif workflow_changes:
+            # A PDD <-> OEM move re-points the steps; a helper on the old
+            # workflow's step no longer names a step of the project.
+            helpers_changed = await write_helpers(db, project.id, [], week=week)
+        else:
+            # R68-2 (append, as ruled): a team write that makes a helper a
+            # leader deletes that helper row; listed in this audit row.
+            helpers_changed = bool(await drop_leader_helpers(db, project.id, team or ()))
+        if helpers_changed:
+            helpers_after = helpers_audit_value(await load_helpers(db, project.id))
+            project.schedule_stale = True
+            schedule_inputs_changed = True
     if project.leader_engineer_id != leader_before:
         # P38 (R38-6): every leader change, on every path.
         await record_leader_change(
@@ -1363,6 +1542,11 @@ async def stage_project_update(
         # P66 (R66-3): the old and new team, in order.
         before_state[TEAM_FIELD] = team_audit_value(stored_team)
         after_state[TEAM_FIELD] = team_audit_value(team)
+    if helpers_wanted is not None or helpers_after != helpers_before:
+        # P68 (R68-3): the old and new helpers (R68-2: incl. a helper the
+        # team write removed).
+        before_state[HELPERS_FIELD] = helpers_before
+        after_state[HELPERS_FIELD] = helpers_after
     # Contract P33 E4: the per-step template copy before / after.
     copy_changes = merge_copy_changes(*template_copy)
     if copy_changes:
@@ -1377,7 +1561,11 @@ async def stage_project_update(
         # the project as it will be stored.
         after_state["priority"] = new_priority.value if new_priority is not None else None
 
-    if updates or (not priority_moves and (step_edits is None or step_edits.empty)):
+    if (
+        updates
+        or helpers_wanted is not None
+        or (not priority_moves and (step_edits is None or step_edits.empty))
+    ):
         db.add(
             AuditLogEntry(
                 actor_user_id=current_user.user_id,
@@ -1857,6 +2045,7 @@ async def get_register_steps(
                 applicable=v.applicable,
                 excludable=v.excludable,
                 is_current=v.is_current,
+                is_project_step=dc.is_project_step_id(v.step_code),
             )
             for v in build_step_views(project, ctx, current_step_code=current)
         ],
@@ -1963,6 +2152,16 @@ def _rate_limited(limiter: TokenBucketLimiter, key: str, message: str) -> None:
         )
 
 
+def _overall_request(body: BandRankPreviewRequest) -> OverallRankRequest | None:
+    """P67 (ADR 0076 R67-6): the body's continuous-number fields, if any."""
+
+    if body.to_overall_rank is None and body.to_hub_overall_rank is None:
+        return None
+    return OverallRankRequest(
+        to_overall_rank=body.to_overall_rank, to_hub_overall_rank=body.to_hub_overall_rank
+    )
+
+
 @router.post("/{project_id}/band-rank/preview", response_model=PriorityPreviewResponse)
 async def preview_project_band_rank(
     project_id: uuid.UUID,
@@ -1996,7 +2195,7 @@ async def preview_project_band_rank(
     return await preview_band_rank_move(
         db, project, current_user,
         before=body.before_project_id, after=body.after_project_id, to_rank=body.to_rank,
-        hub_rank=body.hub_rank,
+        hub_rank=body.hub_rank, overall=_overall_request(body),
     )
 
 
@@ -2033,7 +2232,7 @@ async def move_project_band_rank(
         db, project, current_user,
         before=body.before_project_id, after=body.after_project_id,
         preview_token=body.preview_token, to_rank=body.to_rank, hub_rank=body.hub_rank,
-        defer=body.defer_recalc,
+        defer=body.defer_recalc, overall=_overall_request(body),
     )
     response.headers.update(
         AutoRecalcOutcome(
@@ -2122,4 +2321,6 @@ async def submit_project(
     await db.commit()
     await db.refresh(project)
     # P54 (ADR 0064 R1): read-only `band_rank` / `band_size`.
-    return with_band_size(ProjectRead.model_validate(project), await band_sizes(db))
+    return await with_multi_resource(
+        db, with_band_size(ProjectRead.model_validate(project), await band_sizes(db)), project
+    )

@@ -100,7 +100,9 @@ async def load_predecessors(db: AsyncSession, workflow_id: str) -> dict[str, tup
 
     rows = await db.execute(
         select(WorkflowStepTemplate.id, WorkflowStepTemplate.predecessor_ids).where(
-            WorkflowStepTemplate.workflow_id == workflow_id
+            WorkflowStepTemplate.workflow_id == workflow_id,
+            # ADR 0078 R69-4: the workflow's DAG only.
+            WorkflowStepTemplate.project_id.is_(None),
         )
     )
     return {step_id: tuple(preds or ()) for step_id, preds in rows.all()}

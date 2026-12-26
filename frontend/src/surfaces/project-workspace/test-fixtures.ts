@@ -98,7 +98,7 @@ export function workspaceFixture(over: Partial<WorkspaceResponse> = {}): Workspa
       schedule_stale: false,
       workflow_id: 'PDD',
       created_at: '2026-01-01T00:00:00Z',
-      updated_at: '2026-09-27T09:00:00Z', band_rank: null, band_size: null, hub_rank: null, hub_band_size: null,
+      updated_at: '2026-09-27T09:00:00Z', band_rank: null, band_size: null, hub_rank: null, hub_band_size: null, overall_rank: null, overall_rank_first: null, overall_rank_last: null, hub_overall_rank: null, hub_overall_rank_first: null, hub_overall_rank_last: null,
     },
     health: 'on_track',
     schedule: {

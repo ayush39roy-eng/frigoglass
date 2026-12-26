@@ -298,6 +298,9 @@ async def test_post_unchanged_writes_nothing(db_session, dispatch):
         # P60 (ADR 0068): set only on a band-rank move.
         "band_rank": None,
         "hub_rank": None,
+        # P67 (ADR 0076): likewise.
+        "overall_rank": None,
+        "hub_overall_rank": None,
     }
     assert dispatch.calls == []
     assert await _audits(db_session, "project.priority_move", w.project) == []

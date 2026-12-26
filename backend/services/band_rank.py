@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from typing import Any
+from typing import Any, TypedDict
 
 from fastapi import status as http_status
 from sqlalchemy import func, select, update
@@ -161,23 +161,93 @@ def band_of_project(status: ProjectStatus | None, priority: ProjectPriority | No
     return br.band_of(status.value, _value(priority))
 
 
+#: R67-1 (ADR 0076): the band order the continuous rank numbers run through.
+OVERALL_BAND_ORDER: tuple[ProjectPriority, ...] = tuple(
+    ProjectPriority(p) for p in dc.PRIORITY_ORDER
+)
+
+#: The six served continuous-rank fields (ADR 0076 R67-2 .. R67-4), in schema order.
+OVERALL_RANK_FIELDS: tuple[str, ...] = (
+    "overall_rank",
+    "overall_rank_first",
+    "overall_rank_last",
+    "hub_overall_rank",
+    "hub_overall_rank_first",
+    "hub_overall_rank_last",
+)  # == OverallRanks' keys (pinned by tests/test_p67_continuous_rank.py)
+
+
+class OverallRanks(TypedDict):
+    """The six ADR 0076 served fields of one project (R67-2 .. R67-5)."""
+
+    overall_rank: int | None
+    overall_rank_first: int | None
+    overall_rank_last: int | None
+    hub_overall_rank: int | None
+    hub_overall_rank_first: int | None
+    hub_overall_rank_last: int | None
+
+
+def no_overall_ranks() -> OverallRanks:
+    """R67-5: an unranked project serves null for all six fields."""
+
+    return OverallRanks(
+        overall_rank=None,
+        overall_rank_first=None,
+        overall_rank_last=None,
+        hub_overall_rank=None,
+        hub_overall_rank_first=None,
+        hub_overall_rank_last=None,
+    )
+
+
+class _Member:
+    """One ranked project as read by `band_sizes`."""
+
+    __slots__ = ("band_rank", "hub_id", "hub_rank", "hub_size", "priority")
+
+    def __init__(
+        self,
+        priority: ProjectPriority,
+        hub_id: uuid.UUID,
+        band_rank: int,
+        hub_rank: int,
+        hub_size: int,
+    ) -> None:
+        self.priority = priority
+        self.hub_id = hub_id
+        self.band_rank = band_rank
+        self.hub_rank = hub_rank
+        self.hub_size = hub_size
+
+
 class BandSizes(Mapping[ProjectPriority, int]):
     """`band_sizes`' result: a read-only mapping priority -> full band size
     (ADR 0064 R1), plus every ranked project's hub position (ADR 0068):
     `hub_position(project_id)` = (`hub_rank`, `hub_band_size`), the 1-based
     position among the SAME hub's projects of the same band in `band_rank`
     order, and that count. Both are over the full band, never hub-scoped, so
-    a Hub Planner sees the same hub rank as an Admin."""
+    a Hub Planner sees the same hub rank as an Admin.
 
-    __slots__ = ("_hub", "_sizes")
+    ADR 0076 (R67-1 .. R67-5): the continuous numbers across the bands in
+    the order P1, P2, P3, P4, Q: `band_offset(priority)` = the ranked
+    projects of every higher band, `hub_band_offset(priority, hub)` = the
+    same hub's ones; `overall(project_id)` = the six served fields (all
+    None for a non-member)."""
+
+    __slots__ = ("_hub_sizes", "_members", "_sizes")
 
     def __init__(
         self,
         sizes: Mapping[ProjectPriority, int],
-        hub: Mapping[uuid.UUID, tuple[int, int]] | None = None,
+        members: Mapping[uuid.UUID, _Member] | None = None,
     ) -> None:
         self._sizes = dict(sizes)
-        self._hub = dict(hub or {})
+        self._members: dict[uuid.UUID, _Member] = dict(members or {})
+        hub_sizes: dict[tuple[ProjectPriority, uuid.UUID], int] = {}
+        for m in self._members.values():
+            hub_sizes[(m.priority, m.hub_id)] = m.hub_size
+        self._hub_sizes = hub_sizes
 
     def __getitem__(self, key: ProjectPriority) -> int:
         return self._sizes[key]
@@ -192,13 +262,60 @@ class BandSizes(Mapping[ProjectPriority, int]):
         """(`hub_rank`, `hub_band_size`) of a ranked project; (None, None)
         for a non-member."""
 
-        return self._hub.get(project_id, (None, None))
+        m = self._members.get(project_id)
+        return (None, None) if m is None else (m.hub_rank, m.hub_size)
 
     def hub_rank(self, project_id: uuid.UUID) -> int | None:
         return self.hub_position(project_id)[0]
 
     def hub_band_size(self, project_id: uuid.UUID) -> int | None:
         return self.hub_position(project_id)[1]
+
+    # --- ADR 0076: continuous numbers ---------------------------------------
+
+    def band_offset(self, priority: ProjectPriority) -> int:
+        """R67-2: the ranked projects of every band before `priority`."""
+
+        total = 0
+        for band in OVERALL_BAND_ORDER:
+            if band == priority:
+                return total
+            total += self._sizes.get(band, 0)
+        return total
+
+    def hub_band_offset(self, priority: ProjectPriority, hub_id: uuid.UUID) -> int:
+        """R67-3: the same hub's ranked projects of every band before `priority`."""
+
+        total = 0
+        for band in OVERALL_BAND_ORDER:
+            if band == priority:
+                return total
+            total += self._hub_sizes.get((band, hub_id), 0)
+        return total
+
+    def overall(self, project_id: uuid.UUID) -> OverallRanks:
+        """The six ADR 0076 fields of one project (`OVERALL_RANK_FIELDS`);
+        all None for a project with `band_rank = NULL` (R67-5)."""
+
+        m = self._members.get(project_id)
+        if m is None:
+            return no_overall_ranks()
+        offset = self.band_offset(m.priority)
+        hub_offset = self.hub_band_offset(m.priority, m.hub_id)
+        return OverallRanks(
+            overall_rank=m.band_rank + offset,
+            overall_rank_first=offset + 1,
+            overall_rank_last=offset + self._sizes.get(m.priority, 0),
+            hub_overall_rank=m.hub_rank + hub_offset,
+            hub_overall_rank_first=hub_offset + 1,
+            hub_overall_rank_last=hub_offset + m.hub_size,
+        )
+
+    def overall_rank(self, project_id: uuid.UUID) -> int | None:
+        return self.overall(project_id)["overall_rank"]
+
+    def hub_overall_rank(self, project_id: uuid.UUID) -> int | None:
+        return self.overall(project_id)["hub_overall_rank"]
 
 
 async def band_sizes(db: AsyncSession) -> BandSizes:
@@ -207,8 +324,10 @@ async def band_sizes(db: AsyncSession) -> BandSizes:
     numbering (dense 1..n, the same `n` the `to_rank` body is checked
     against). ADR 0068: plus each ranked project's hub rank / hub band size
     (`row_number()` / `count()` over `(priority, hub_id)` in `band_rank`
-    order). One windowed query per request, never per row. Deliberately not
-    hub-scoped: a scoped size would contradict the full-band rank (W36-1)."""
+    order). ADR 0076: plus what the continuous numbers need (each member's
+    band, hub and `band_rank`). One windowed query per request, never per
+    row. Deliberately not hub-scoped: a scoped size would contradict the
+    full-band rank (W36-1)."""
 
     partition = (Project.priority, Project.hub_id)
     with db.no_autoflush:
@@ -217,32 +336,36 @@ async def band_sizes(db: AsyncSession) -> BandSizes:
                 select(
                     Project.id,
                     Project.priority,
+                    Project.hub_id,
+                    Project.band_rank,
                     func.row_number().over(partition_by=partition, order_by=Project.band_rank),
                     func.count().over(partition_by=partition),
                 ).where(Project.band_rank.is_not(None))
             )
         ).all()
     sizes: dict[ProjectPriority, int] = {}
-    hub: dict[uuid.UUID, tuple[int, int]] = {}
-    for pid, priority, hub_rank, hub_size in rows:
-        if priority is None:
+    members: dict[uuid.UUID, _Member] = {}
+    for pid, priority, hub_id, band_rank, hub_rank, hub_size in rows:
+        if priority is None or band_rank is None:
             continue
         sizes[priority] = sizes.get(priority, 0) + 1
-        hub[pid] = (int(hub_rank), int(hub_size))
-    return BandSizes(sizes, hub)
+        members[pid] = _Member(priority, hub_id, int(band_rank), int(hub_rank), int(hub_size))
+    return BandSizes(sizes, members)
 
 
 def with_band_size[R: ProjectRead](read: R, sizes: BandSizes) -> R:
     """`read` with its read-only `band_size` filled from `band_sizes` (ADR
     0064 R1): the size of the project's band, or null when `band_rank` is
-    null (not a band member); and its `hub_rank` / `hub_band_size` (ADR
-    0068), null exactly when `band_rank` is null."""
+    null (not a band member); its `hub_rank` / `hub_band_size` (ADR 0068),
+    null exactly when `band_rank` is null; and the six ADR 0076 continuous
+    numbers (`OVERALL_RANK_FIELDS`), null on the same condition."""
 
     member = read.band_rank is not None and read.priority is not None
     size = sizes.get(read.priority, 0) if member and read.priority is not None else None
     hub_rank, hub_size = sizes.hub_position(read.id) if member else (None, None)
+    overall = sizes.overall(read.id) if member else no_overall_ranks()
     return read.model_copy(
-        update={"band_size": size, "hub_rank": hub_rank, "hub_band_size": hub_size}
+        update={"band_size": size, "hub_rank": hub_rank, "hub_band_size": hub_size, **overall}
     )
 
 

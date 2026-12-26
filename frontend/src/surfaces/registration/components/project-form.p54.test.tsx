@@ -36,6 +36,8 @@ function project(overrides: Partial<ProjectRead> = {}): ProjectRead {
     actual_testing_weeks: null, safety_certification_required: false, capacity_flag: false, plant: null, requesting_department: null,
     product_type: null, scoring_tags: [], tag_dimension_keys: [], schedule_stale: false, workflow_id: 'PDD',
     created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', band_rank: 3, band_size: 42, hub_rank: 3, hub_band_size: 42,
+    // P67 (ADR 0076): P1, so the continuous numbers start at 1.
+    overall_rank: 3, overall_rank_first: 1, overall_rank_last: 42, hub_overall_rank: 3, hub_overall_rank_first: 1, hub_overall_rank_last: 42,
     ...overrides,
   };
 }
@@ -50,7 +52,7 @@ beforeEach(() => {
 });
 
 describe('P54 (ADR 0064 R3): rank inside the band on the registration form', () => {
-  it('edit: "Rank in P1: 3 of 42"; typing a position opens the shared preview with { to_rank }', async () => {
+  it('edit: "Rank in R&D-Greece · P1: 3" with the range hint; typing a number opens the shared preview with { to_hub_overall_rank }', async () => {
     const user = userEvent.setup();
     const api = host();
     renderWithProviders(
@@ -58,14 +60,15 @@ describe('P54 (ADR 0064 R3): rank inside the band on the registration form', () 
     );
     const line = screen.getByTestId('reg-band-rank');
     expect(line).toHaveTextContent('Rank in R&D-Greece · P1:');
-    expect(line).toHaveTextContent('of 42');
+    expect(line).toHaveTextContent('P1 ranks in R&D-Greece are 1–42');
+    expect(line).not.toHaveTextContent('of 42');
     const input = screen.getByRole('textbox', { name: /Position of Old cooler in R&D-Greece · P1/ });
     expect(input).toHaveValue('3');
     await user.clear(input);
     await user.type(input, '1{Enter}');
     expect(api.requestRankMove).toHaveBeenCalledWith(
       { projectId: 'p9', projectName: 'Old cooler', priority: 'P1', status: 'In Development' },
-      { hub_rank: 1 },
+      { to_hub_overall_rank: 1 },
       expect.objectContaining({ position: 1, fromPosition: 3 }),
     );
   });
@@ -104,12 +107,12 @@ describe('P54 (ADR 0064 R3): rank inside the band on the registration form', () 
     );
     expect(screen.queryByTestId('board-rank-input')).not.toBeInTheDocument();
     expect(screen.getByTestId('band-rank-readonly')).toHaveTextContent('3');
-    expect(screen.getByTestId('reg-band-rank')).toHaveTextContent('of 42');
+    expect(screen.getByTestId('reg-band-rank')).toHaveTextContent('P1 ranks in R&D-Greece are 1–42');
   });
 
   it('an unranked project shows "—"', () => {
     renderWithProviders(
-      <ProjectForm mode="edit" variant="inline" project={project({ band_rank: null, band_size: null, hub_rank: null, hub_band_size: null })} hubs={hubs} onOpenChange={vi.fn()} onSubmit={vi.fn()} rankMoveHost={host()} />,
+      <ProjectForm mode="edit" variant="inline" project={project({ band_rank: null, band_size: null, hub_rank: null, hub_band_size: null, overall_rank: null, overall_rank_first: null, overall_rank_last: null, hub_overall_rank: null, hub_overall_rank_first: null, hub_overall_rank_last: null })} hubs={hubs} onOpenChange={vi.fn()} onSubmit={vi.fn()} rankMoveHost={host()} />,
     );
     expect(screen.getByTestId('reg-band-rank')).toHaveTextContent(/Rank in R&D-Greece · P1:\s*—/);
   });

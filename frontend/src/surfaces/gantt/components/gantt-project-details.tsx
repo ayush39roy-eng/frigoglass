@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { PriorityMoveControl } from '@/components/shared/priority-move/priority-move-control';
 import { TrackingStatusChip } from '@/components/shared/tracking-status-chip';
 import { VipBadge } from '@/components/shared/vip-badge';
+import { MultiResourceBadge } from '@/components/shared/multi-resource-badge';
 
 import type { GanttProjectRow } from '../api/types';
 import { projectStatusLabels } from '../lib/gantt-status-labels';
@@ -55,6 +56,9 @@ export function GanttProjectDetailsDialog({
               <span className="flex flex-wrap items-center gap-1 text-2xs text-text-muted">
                 <RowWeeks project={project} />
                 {project.is_vip ? <VipBadge className="px-1 py-px" /> : null}
+                {project.multi_resource === true ? (
+                  <MultiResourceBadge className="px-1 py-px" countsTowardYear={project.counts_toward_year} />
+                ) : null}
                 <TrackingStatusChip status={project.tracking_status} className="px-1 py-px" />
               </span>
               <div className="flex flex-wrap items-center gap-2">

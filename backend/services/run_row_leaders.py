@@ -13,6 +13,13 @@ Three shapes of row, newest first:
   leader's.
 - **Single row**: `assigned_engineer_id` for `start_week .. end_week`.
 
+**Helpers** (ADR 0077 R68-9 as ruled, runs since p76a): any of the shapes
+above may also carry `helpers` (`[{engineer_id, fte, from_week,
+weeks_booked, effort}]`): each helper is booked for `from_week ..
+from_week + weeks_booked - 1` with its own share of the row's effort; the
+leader side takes the rest. The split is the engine's one function,
+`scheduling.row_engineer_weeks` (I9); this module never re-derives it.
+
 Every per-engineer reader (load, capacity, utilisation, engineer views,
 own-assignment scope) goes through here. Pure helpers plus one SQL
 predicate; no I/O.
@@ -74,12 +81,25 @@ def row_team(row: Any) -> list[tuple[uuid.UUID, float | None]]:
     return out
 
 
-def row_engineer_spans(row: _RunRowLike) -> list[EngineerSpan]:
-    """The `(engineer, from, to)` parts of the row: every team member over
-    the whole span (R66-8), else the stored handover segments (R65-8), else
-    the assigned engineer over the whole span, else nothing. The main
-    leader / first segment comes first."""
+def row_helpers(row: Any) -> list[tuple[uuid.UUID, int, int, float]]:
+    """ADR 0077 (R68-9): the row's booked helpers `(engineer_id, from_week,
+    weeks_booked, effort)`, in helper order; `[]` for none. A malformed entry
+    is skipped."""
 
+    out: list[tuple[uuid.UUID, int, int, float]] = []
+    for h in getattr(row, "helpers", None) or ():
+        try:
+            eid = uuid.UUID(str(h["engineer_id"]))
+            frm, n = int(h["from_week"]), int(h["weeks_booked"])
+            effort = float(h.get("effort", 0.0))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        if n >= 1:
+            out.append((eid, frm, n, effort))
+    return out
+
+
+def _leader_spans(row: _RunRowLike) -> list[EngineerSpan]:
     team = row_team(row)
     if team:
         return [(eid, row.start_week, row.end_week) for eid, _ in team]
@@ -89,6 +109,18 @@ def row_engineer_spans(row: _RunRowLike) -> list[EngineerSpan]:
     if row.assigned_engineer_id is None:
         return []
     return [(row.assigned_engineer_id, row.start_week, row.end_week)]
+
+
+def row_engineer_spans(row: _RunRowLike) -> list[EngineerSpan]:
+    """The `(engineer, from, to)` parts of the row: every team member over
+    the whole span (R66-8), else the stored handover segments (R65-8), else
+    the assigned engineer over the whole span, else nothing. The main
+    leader / first segment comes first. ADR 0077: then each booked helper
+    over its own weeks (`from_week .. from_week + weeks_booked - 1`)."""
+
+    spans = _leader_spans(row)
+    spans.extend((eid, frm, frm + n - 1) for eid, frm, n, _x in row_helpers(row))
+    return spans
 
 
 def row_engineer_ids(row: _RunRowLike) -> set[uuid.UUID]:
@@ -115,7 +147,12 @@ def books_engineer_filter(engineer_ids: Collection[uuid.UUID] | uuid.UUID) -> Co
     if not ids:
         return false()
     clauses: list[ColumnElement[bool]] = [ScheduleRunProjectStep.assigned_engineer_id.in_(ids)]
-    for column in (ScheduleRunProjectStep.leader_team, ScheduleRunProjectStep.leader_segments):
+    for column in (
+        ScheduleRunProjectStep.leader_team,
+        ScheduleRunProjectStep.leader_segments,
+        # ADR 0077 (R68-9): a booked helper.
+        ScheduleRunProjectStep.helpers,
+    ):
         clauses.extend(
             column.op("@>")(cast(literal([{"engineer_id": str(eid)}], JSONB), JSONB))
             for eid in ids
@@ -150,6 +187,8 @@ def split_weekly(
     its assignee."""
 
     pairs = list(weekly)
+    if row_helpers(row):
+        return _split_with_helpers(row, pairs, fixed=fixed)
     shares = team_shares(row, fixed=fixed)
     if shares is not None:
         return {eid: [(w, v * share) for w, v in pairs] for eid, share in shares.items()}
@@ -165,3 +204,38 @@ def split_weekly(
     if row.assigned_engineer_id is None:
         return {}
     return {row.assigned_engineer_id: pairs}
+
+
+def _split_with_helpers(
+    row: Any, pairs: list[tuple[int, float]], *, fixed: bool
+) -> dict[uuid.UUID, list[tuple[int, float]]]:
+    """ADR 0077 (R68-9 as ruled): a row with booked helpers, split by the
+    engine's `row_engineer_weeks` with the reader's per-week spread as the
+    leader-side baseline. Each helper gets `effort / weeks_booked` on each of
+    its weeks; the leader side the rest, by `fte / F` (or `1 / k` when
+    fixed) over a team, else all to the assignee."""
+
+    from scheduling import row_engineer_weeks
+
+    view = {
+        "kind": "design",
+        "skipped": bool(getattr(row, "skipped", False)),
+        "duration_weeks": getattr(row, "duration_weeks", 0),
+        "start_week": row.start_week,
+        "end_week": row.end_week,
+        "assigned_engineer_id": (
+            str(row.assigned_engineer_id) if row.assigned_engineer_id is not None else None
+        ),
+        "leader_team": getattr(row, "leader_team", None),
+        "helpers": getattr(row, "helpers", None),
+    }
+    weekly = {int(w): v for w, v in pairs} if pairs else None
+    out: dict[uuid.UUID, dict[int, float]] = {}
+    for eid, week, value in row_engineer_weeks(view, fixed=fixed, weekly=weekly):
+        try:
+            key = uuid.UUID(str(eid))
+        except (TypeError, ValueError):
+            continue
+        cells = out.setdefault(key, {})
+        cells[week] = cells.get(week, 0.0) + float(value)
+    return {eid: sorted(cells.items()) for eid, cells in out.items()}

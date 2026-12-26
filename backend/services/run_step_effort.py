@@ -14,7 +14,8 @@ its `duration_weeks` over the weeks the row occupies, so the weeks sum back to
   row runs from `actual_start_week` to the end of the booked tail. The tail
   starts at `max(run.current_week, pred_end + 1, start_week)` (the
   scheduler's own rule, DOMAIN_RULES "How progress feeds a schedule run";
-  `pred_end` from the same run's rows and the run's workflow snapshot). The
+  `pred_end` from the same run's rows and the project's own DAG: the run's
+  workflow snapshot plus its project-only steps' successor edges, R69-6). The
   remaining effort `derive_remaining(duration, percent, override)` (the
   scheduler's function, clamped to `[0, duration]` and to the tail's length)
   is spread over the tail,
@@ -33,7 +34,7 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -162,6 +163,45 @@ async def step_predecessors_for_run(
     return {**current, **_snapshot_predecessors(run.workflow_snapshot)}
 
 
+async def project_step_predecessors_for_run(
+    db: AsyncSession, run: ScheduleRun, project_ids: Iterable[uuid.UUID]
+) -> dict[uuid.UUID, dict[str, tuple[str, ...]]]:
+    """P67-69-R01: `{project_id: {step_id: predecessor ids}}`, the project's
+    own DAG as the engine builds it (R69-6 as ruled): the run's workflow
+    predecessors (`step_predecessors_for_run`, which carries each
+    project-only step's own predecessors) plus, for this project only, each
+    of its project-only steps added to its successors' predecessors. A
+    removed step stays in (its id is never reused; a run that did not have
+    it has no row for it, so the edge is inert)."""
+
+    pids = list(project_ids)
+    base = await step_predecessors_for_run(db, run)
+    out: dict[uuid.UUID, dict[str, tuple[str, ...]]] = {pid: base for pid in pids}
+    if not pids:
+        return out
+    own = (
+        await db.execute(
+            select(
+                WorkflowStepTemplate.project_id,
+                WorkflowStepTemplate.id,
+                WorkflowStepTemplate.successor_ids,
+            )
+            .where(WorkflowStepTemplate.project_id.in_(pids))
+            .order_by(WorkflowStepTemplate.id)
+        )
+    ).all()
+    for pid, step_id, successors in own:
+        if pid is None or not successors:
+            continue
+        mine = out[pid] if out[pid] is not base else dict(base)
+        for succ in successors:
+            preds = mine.get(str(succ), ())
+            if step_id not in preds:
+                mine[str(succ)] = (*preds, step_id)
+        out[pid] = mine
+    return out
+
+
 @dataclass(frozen=True)
 class _Progress:
     status: WorkflowStepStatus
@@ -242,10 +282,10 @@ async def _weekly_effort(
         and p.status in _TAIL_STATUSES
     ]
     ends: dict[uuid.UUID, dict[str, int]] = defaultdict(dict)
-    preds: Mapping[str, tuple[str, ...]] = {}
+    preds: Mapping[uuid.UUID, Mapping[str, tuple[str, ...]]] = {}
     if tail_rows:
-        preds = await step_predecessors_for_run(db, run)
         tail_projects = {r.project_id for r in tail_rows}
+        preds = await project_step_predecessors_for_run(db, run, tail_projects)
         for pid, step_id, end in (
             await db.execute(
                 select(
@@ -295,7 +335,8 @@ async def _weekly_effort(
             continue
         p = progress[(r.project_id, r.step_template_id)]
         mine = ends[r.project_id]
-        pred_ends = [mine[s] for s in preds.get(r.step_template_id, ()) if s in mine]
+        step_preds = preds.get(r.project_id, {}).get(r.step_template_id, ())
+        pred_ends = [mine[s] for s in step_preds if s in mine]
         tail_start = max(
             run.current_week, (max(pred_ends) + 1) if pred_ends else r.start_week, r.start_week
         )
@@ -344,6 +385,7 @@ def effort_from(weekly: Mapping[int, float], first_week: int) -> float:
 __all__ = [
     "effort_from",
     "engineer_effort_for_rows",
+    "project_step_predecessors_for_run",
     "spread_effort",
     "step_predecessors_for_run",
     "weekly_effort_for_rows",

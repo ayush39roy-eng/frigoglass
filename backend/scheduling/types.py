@@ -379,6 +379,57 @@ class StepPinInput:
 
 
 @dataclass(frozen=True)
+class StepHelperInput:
+    """A helper on one design step of a project (ADR 0077 as ruled at
+    P68-T02, R68-1). Mirrors a `project_step_helpers` row.
+
+    - `step_id`: a `design` step of the project (a workflow step or one of
+      the project's own `extra_steps`).
+    - `engineer_id`: the helper; one row per (step, engineer), at most
+      `step_helpers.MAX_HELPERS_PER_STEP` per step.
+    - `help_days`: 1..520 (a typed week amount is stored x 5; the unit is
+      display only and never reaches the engine).
+    - `added_week`: the plan-clock week (ADR 0052) the row was created or its
+      amount last changed. Read only on an In Progress / Blocked tail (R68-4:
+      days already passed since the help could start are used up).
+
+    `ProjectInput.step_helpers` is sorted by `(step_id, engineer_id)`; that
+    order is the helper order everywhere (the engine sorts again)."""
+
+    step_id: str
+    engineer_id: str
+    help_days: int
+    added_week: int
+
+
+@dataclass(frozen=True)
+class ProjectStepInput:
+    """A project-only step template (ADR 0078 as ruled at P68-T02, R69-2 /
+    R69-5 / R69-6 / R69-7). Mirrors a `workflow_step_templates` row with
+    `project_id` set.
+
+    - `step_id`: `PS-<n>` (`project_steps.PROJECT_STEP_ID_PATTERN`), unique
+      across projects.
+    - `predecessor_ids`: non-empty, steps of the project (workflow steps or
+      other project-only steps).
+    - `successor_ids`: the project's steps that wait for this one; in this
+      project only, each gets this step added to its predecessors.
+    - `chamber_ids` (lab only): chambers whose `allowed_stages` gain this id
+      in the run input (never written back). Unknown ids are ignored.
+
+    Its length is always in the project's `StepTimingInput.lead_weeks` (the
+    lead-time table is never read for a PS id) and its room weeks in
+    `StepTimingInput.lab_hold_weeks`."""
+
+    step_id: str
+    code: str
+    kind: str  # "design" | "lab" | "elapsed"
+    predecessor_ids: tuple[str, ...]
+    successor_ids: tuple[str, ...] = ()
+    chamber_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ProjectInput:
     """One project to be scheduled (or excluded/left out).
 
@@ -471,6 +522,24 @@ class ProjectInput:
     # `leader_engineer_id` (the main leader); they work on every design step
     # together (`scheduling.leaders`).
     leader_team: tuple[str, ...] = ()
+    # ADR 0077 (P68, R68-1): helpers on design steps, sorted by
+    # (step_id, engineer_id). `()` is omitted from the canonical / hashed form,
+    # so every pre-P68 hash and golden is byte-identical (I73(g)).
+    step_helpers: tuple[StepHelperInput, ...] = ()
+    # ADR 0077 (R68-10 as ruled): True only in the What-if and the plan
+    # import, set from `multi_resource` on the unstripped live input before
+    # teams and helpers are stripped (`step_helpers.strip_teams_and_helpers`),
+    # so the baseline keeps the live key-2 order. Omitted at False.
+    keep_first: bool = False
+    # ADR 0078 (P69, R69-5 / R69-6): the project-only steps. `()` is omitted
+    # from the canonical / hashed form (I74(e)).
+    extra_steps: tuple[ProjectStepInput, ...] = ()
+    # ADR 0078 (R69-5 as ruled, R64-4 amended): the project's row order, every
+    # step id of the project (workflow + project-only) in `sequence_order`
+    # order. Carried only when `extra_steps` is not empty; the walk order is
+    # Kahn's over the project DAG tie-broken by (this order, step_id). `()`
+    # is omitted from the canonical / hashed form.
+    step_order: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.capacity_hub == "":
@@ -479,6 +548,34 @@ class ProjectInput:
 
 
 # --- Output --------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StepHelperBooking:
+    """One helper booked on a design run row (ADR 0077, R68-9 as ruled).
+
+    - `fte`: the helper's FTE at run time (`EngineerInput.fte`).
+    - `from_week`: the searched row's start, or the tail start `t` of an In
+      Progress / Blocked tail (R68-7).
+    - `weeks_booked`: `B_i = ceil(min(D, n_i / 5))`, booked whole on
+      `from_week .. from_week + weeks_booked - 1`.
+    - `effort`: the helper's share of the effort placed by this booking,
+      `d x c_i / C` (exact, stored to 6 dp; `step_helpers.helper_efforts`)."""
+
+    engineer_id: str
+    fte: float
+    from_week: int
+    weeks_booked: int
+    effort: float
+
+
+@dataclass(frozen=True)
+class StepHelperWarning:
+    """A helper the row did not book, and why (ADR 0077 R68-4 / R68-7 as
+    ruled): `code` is one of `step_helpers.HELPER_WARNING_CODES`."""
+
+    engineer_id: str
+    code: str
 
 
 @dataclass(frozen=True)
@@ -547,6 +644,12 @@ class StepSchedule:
     # that still read it keep working; omitted from every serialised form at
     # False.
     no_leader: bool = False
+    # ADR 0077 (P68, R68-9 as ruled / I73): on a design row, the helpers
+    # booked (helper order), and the helpers listed on the step that were not
+    # booked, with a warning code. `None` when there are none; omitted from
+    # every serialised / hashed form at None.
+    helpers: tuple[StepHelperBooking, ...] | None = None
+    helper_warnings: tuple[StepHelperWarning, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -607,6 +710,10 @@ class ProjectScheduleOutcome:
     # (False / True), so a run with no P4/Q serialises exactly as before P42.
     not_scheduled_priority: bool = False
     counts_toward_year: bool = True
+    # ADR 0077 (R68-8 as ruled, I73(f)): `step_helpers.multi_resource` on the
+    # run input (a leader team booking 2+ members, or a usable helper on a
+    # design step with work left). Omitted from the canonical form at False.
+    multi_resource: bool = False
 
 
 @dataclass(frozen=True)

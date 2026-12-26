@@ -76,7 +76,7 @@ from models.chamber import Chamber
 from models.enums import RoleName, WorkflowStepKind
 from models.hub import Hub, HubWorkCalendar
 from models.user import User
-from models.workflow import Workflow, WorkflowLeadTime, WorkflowStepTemplate
+from models.workflow import GLOBAL_TEMPLATE, Workflow, WorkflowLeadTime, WorkflowStepTemplate
 from scheduling.effort_split import EffortSplitRejected
 from scheduling.types import WorkflowStepTemplate as SchedWorkflowStepTemplate
 from scheduling.weeks import plan_year_end_week
@@ -123,6 +123,7 @@ from services.project_effort import (
     rederive_all_projects,
     split_rejected_error,
 )
+from services.project_only_steps import check_projects_dag
 from services.schedule_stale import mark_all_schedulable_stale
 from services.scheduling_settings import horizon_weeks_for
 from services.template_editor import category_timelines, load_categories
@@ -179,7 +180,11 @@ async def build_settings_payload(
             .all()
         )
         for wf in wf_rows:
-            steps = sorted(wf.step_templates, key=lambda t: t.sequence_order)
+            # ADR 0078 R69-4: the workflow's own steps only.
+            steps = sorted(
+                (t for t in wf.step_templates if t.project_id is None),
+                key=lambda t: t.sequence_order,
+            )
             template_times.extend(t.updated_at for t in steps)
             workflows.append(
                 WorkflowSetting(
@@ -200,7 +205,9 @@ async def build_settings_payload(
                     ],
                 )
             )
-        all_templates = (await db.execute(select(WorkflowStepTemplate))).scalars().all()
+        all_templates = (
+            (await db.execute(select(WorkflowStepTemplate).where(GLOBAL_TEMPLATE))).scalars().all()
+        )
         seq = {t.id: t.sequence_order for t in all_templates}
         step_kind_by_id = {t.id: t.kind for t in all_templates}
         # P33-T07: categories in rank order (the `categories` table).
@@ -524,7 +531,7 @@ async def put_workflow_steps(
     # re-read, so the `base` comparison and the write agree.
     templates_stmt = (
         select(WorkflowStepTemplate)
-        .where(WorkflowStepTemplate.workflow_id == workflow_id)
+        .where(WorkflowStepTemplate.workflow_id == workflow_id, GLOBAL_TEMPLATE)
         .order_by(WorkflowStepTemplate.id)
         .with_for_update()
         .execution_options(populate_existing=True)
@@ -596,6 +603,24 @@ async def put_workflow_steps(
     except ValueError as exc:
         # Every other rejection reason was pre-checked above.
         raise _step_error("CYCLE", str(exc)) from exc
+    # ADR 0078 (R69-6 as ruled): every project of the workflow with live
+    # project-only steps keeps a valid DAG (422 `CYCLE` naming the project).
+    await check_projects_dag(
+        db,
+        workflow_id,
+        tuple(
+            SchedWorkflowStepTemplate(
+                workflow_id=workflow_id,
+                step_id=t.id,
+                code=t.code,
+                name=t.name,
+                kind=proposed[t.id].kind.value,
+                sequence_order=t.sequence_order,
+                predecessor_ids=tuple(proposed[t.id].predecessor_ids),
+            )
+            for t in templates.values()
+        ),
+    )
 
     leaving_lab = [
         sid

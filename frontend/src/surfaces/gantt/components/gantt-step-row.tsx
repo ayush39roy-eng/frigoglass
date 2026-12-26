@@ -4,6 +4,7 @@ import { TriangleAlert } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { formatPlanWeek, formatWeekTitle } from '@/lib/format';
 import { usePlanYearLabels } from '@/lib/plan-clock';
+import { PROJECT_STEP_COPY } from '@/lib/project-steps';
 import { StepKindBadge } from '@/components/shared/step-kind-badge';
 
 import { stepStatusLabels } from '../lib/gantt-status-labels';
@@ -173,6 +174,16 @@ export function StepLeftCell({
           {sequenceOrder}. {name}
           {skipped ? <span className="sr-only"> (skipped)</span> : null}
         </span>
+        {/* P69 (ADR 0078): the served flag — a step added to this project only. */}
+        {step.is_project_step === true ? (
+          <span
+            className="block truncate text-[0.625rem] italic leading-3 text-text-muted"
+            title={PROJECT_STEP_COPY.tagTitle}
+            data-testid="gantt-step-project-only"
+          >
+            {PROJECT_STEP_COPY.tag}
+          </span>
+        ) : null}
         {/* P63 (ADR 0072): a passed step has no weeks — the word replaces them. */}
         {passed ? (
           <span

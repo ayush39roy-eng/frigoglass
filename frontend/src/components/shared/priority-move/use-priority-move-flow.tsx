@@ -2,9 +2,11 @@ import * as React from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 
 import { ApiError } from '@/lib/api/client';
-import { apiErrorMessage } from '@/lib/api/error-messages';
+import { API_ERROR_MESSAGES, apiErrorMessage } from '@/lib/api/error-messages';
 import {
   BAD_RANK,
+  RANK_AND_HUB_RANK,
+  RANK_OUTSIDE_BAND,
   BOTH_ANCHORS,
   fetchScheduleRunChanges,
   HARD_GATE_FORCES_P1,
@@ -66,6 +68,8 @@ import type {
  * every state then carries `rank` (the placement and its display position).
  * The placement is anchors (drag and drop) or, since 2026-11-17, `{ to_rank }`
  * (the board's ↑ / ↓ buttons and typed position); 422 `BAD_RANK` gets its own copy.
+ * P67 (ADR 0076): typed numbers are the continuous ones (`to_hub_overall_rank` /
+ * `to_overall_rank`); 422 `RANK_OUTSIDE_BAND` shows the server detail naming the range.
  *
  * The server decides every branch. The browser only shows what it was told.
  * The state lives with the page, not with the control, so a virtualized Gantt
@@ -131,6 +135,9 @@ function rankErrorCopy(err: unknown, target: PriorityMoveTarget, band: ProjectPr
     const to = placementTargetRank(rank.placement) ?? rank.position;
     return badRankCopy(target.projectName, rank.scope ?? band, to, rank.fromPosition);
   }
+  // P67 (ADR 0076): a typed number outside the band; the server detail names the range.
+  if (err.code === RANK_OUTSIDE_BAND) return `${apiErrorMessage(err, API_ERROR_MESSAGES.RANK_OUTSIDE_BAND ?? '')} Nothing was changed.`;
+  if (err.code === RANK_AND_HUB_RANK) return `${API_ERROR_MESSAGES.RANK_AND_HUB_RANK ?? ''} Nothing was changed.`;
   if (err.code === NOT_RANKABLE) return RANK_COPY.notRankable;
   if (err.code === NOT_SAME_BAND || err.code === BOTH_ANCHORS) return RANK_COPY.notSameBand;
   return null;

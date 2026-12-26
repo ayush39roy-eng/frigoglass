@@ -128,6 +128,7 @@ from services.delivery_serving import (
 )
 from services.expected_status import expected_status_for, status_mismatch
 from services.hub_scope import HubIdsArg, RegionsArg, narrowed_hub_filter
+from services.multi_resource import served_multi_resource
 from services.outcome_buckets import (
     OutcomeBucket,
     outcome_bucket,
@@ -1102,6 +1103,8 @@ async def analytics_projects(
 
     # P54 (ADR 0064 R1): one grouped count (full band, all hubs) per request.
     sizes = await band_sizes(db)
+    # P68 (ADR 0077 R68-8): the served badge, one pass.
+    multi = await served_multi_resource(db, projects)
     rows: list[ProjectFilterRow] = []
     for p in projects:
         card = cards[p.id]
@@ -1121,6 +1124,7 @@ async def analytics_projects(
                 priority=p.priority,
                 priority_applicable=priority_applicable(p.status),
                 is_vip=p.is_vip,
+                multi_resource=multi.get(p.id, False),
                 tracking_status=card.tracking_status,
                 external_code=p.external_code,
                 type=p.type,
@@ -1160,6 +1164,8 @@ async def analytics_projects(
                 ),
                 hub_rank=sizes.hub_rank(p.id),
                 hub_band_size=sizes.hub_band_size(p.id),
+                # P67 (ADR 0076): the continuous numbers, same read.
+                **sizes.overall(p.id),
             )
         )
     return ProjectFilterResult(total_count=len(rows), rows=rows)

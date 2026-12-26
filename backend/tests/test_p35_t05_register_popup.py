@@ -819,13 +819,13 @@ async def test_register_steps_read_shape_and_end_week(db_session, dispatch):
     assert [s["step_code"] for s in body["steps"]] == _PDD
     assert set(body["steps"][0]) == {
         "step_code", "step_name", "kind", "status", "step_excluded", "applicable",
-        "excludable", "is_current",
+        "excludable", "is_current", "is_project_step",  # P69 (ADR 0078)
     }
     by = {s["step_code"]: s for s in body["steps"]}
     assert by["PDD-A"] == {
         "step_code": "PDD-A", "step_name": "Marketing Brief", "kind": "design",
         "status": "Not Started", "step_excluded": False, "applicable": True,
-        "excludable": True, "is_current": True,
+        "excludable": True, "is_current": True, "is_project_step": False,
     }
     assert by["PDD-C"]["kind"] == "elapsed" and by["PDD-H"]["kind"] == "lab"
     assert by["PDD-B"]["status"] == "Skipped" and by["PDD-B"]["applicable"] is False

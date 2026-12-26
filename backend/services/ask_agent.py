@@ -31,7 +31,7 @@ from core.config import get_groq_settings
 from models.enums import WorkflowStepKind, WorkflowStepStatus
 from models.project import Project
 from models.schedule import ScheduleRunProjectOutcome, ScheduleRunProjectStep
-from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate
+from models.workflow import GLOBAL_TEMPLATE, ProjectWorkflowStep, WorkflowStepTemplate
 from models.workspace import ProjectComment, ProjectFile
 from scheduling.workflow import derive_remaining
 from services.active_run import get_active_run
@@ -80,7 +80,7 @@ async def build_agent_context(db: AsyncSession, project: Project) -> dict[str, A
         (
             await db.execute(
                 select(WorkflowStepTemplate)
-                .where(WorkflowStepTemplate.workflow_id == project.workflow_id)
+                .where(WorkflowStepTemplate.workflow_id == project.workflow_id, GLOBAL_TEMPLATE)
                 .order_by(WorkflowStepTemplate.sequence_order)
             )
         )

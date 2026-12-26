@@ -64,6 +64,10 @@ export interface PriorityMoveResponse {
    *  `band_rank` and the `hub_rank` after the move (current ones when `unchanged`). */
   band_rank?: number | null;
   hub_rank?: number | null;
+  /** P67 (ADR 0076), band-rank confirm only: the continuous numbers after the
+   *  move (null on a priority move). */
+  overall_rank?: number | null;
+  hub_overall_rank?: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -186,6 +190,11 @@ export const NOT_SAME_BAND = 'NOT_SAME_BAND';
 export const BOTH_ANCHORS = 'BOTH_ANCHORS';
 /** 422 code (owner request 2026-11-17): `to_rank` is outside 1..n of the full band. */
 export const BAD_RANK = 'BAD_RANK';
+/** 422 code (P67, ADR 0076 R67-6): a typed overall / hub overall number outside
+ *  the project's own band range. The `detail` names the range. */
+export const RANK_OUTSIDE_BAND = 'RANK_OUTSIDE_BAND';
+/** 422 code: more than one rank field was sent. */
+export const RANK_AND_HUB_RANK = 'RANK_AND_HUB_RANK';
 
 /**
  * Where the project goes inside its band, relative to one project of the full
@@ -216,7 +225,30 @@ export interface BandRankHubRankPlacement {
   hub_rank: number;
 }
 
-export type BandRankPlacement = BandRankAnchorPlacement | BandRankToRankPlacement | BandRankHubRankPlacement;
+/**
+ * P67 (ADR 0076 R67-6): the target as the continuous OVERALL number shown on
+ * hover ("Global: #35"), e.g. 33..60 for P2. The server converts it to the
+ * in-band position; outside the band's range → 422 `RANK_OUTSIDE_BAND`.
+ */
+export interface BandRankOverallRankPlacement {
+  to_overall_rank: number;
+}
+
+/**
+ * P67 (ADR 0076 R67-6): the target as the continuous HUB number shown first
+ * everywhere (the number every typed rank and ↑ / ↓ now edit). Outside the
+ * hub's range in the band → 422 `RANK_OUTSIDE_BAND`.
+ */
+export interface BandRankHubOverallRankPlacement {
+  to_hub_overall_rank: number;
+}
+
+export type BandRankPlacement =
+  | BandRankAnchorPlacement
+  | BandRankToRankPlacement
+  | BandRankHubRankPlacement
+  | BandRankOverallRankPlacement
+  | BandRankHubOverallRankPlacement;
 
 export function isToRankPlacement(placement: BandRankPlacement): placement is BandRankToRankPlacement {
   return 'to_rank' in placement;
@@ -226,24 +258,36 @@ export function isHubRankPlacement(placement: BandRankPlacement): placement is B
   return 'hub_rank' in placement;
 }
 
-/** The typed target of a placement (`to_rank` or `hub_rank`); null for anchors. */
+export function isOverallRankPlacement(placement: BandRankPlacement): placement is BandRankOverallRankPlacement {
+  return 'to_overall_rank' in placement;
+}
+
+export function isHubOverallRankPlacement(placement: BandRankPlacement): placement is BandRankHubOverallRankPlacement {
+  return 'to_hub_overall_rank' in placement;
+}
+
+/** The typed target of a placement (any of the four rank fields); null for anchors. */
 export function placementTargetRank(placement: BandRankPlacement): number | null {
   if (isToRankPlacement(placement)) return placement.to_rank;
   if (isHubRankPlacement(placement)) return placement.hub_rank;
+  if (isOverallRankPlacement(placement)) return placement.to_overall_rank;
+  if (isHubOverallRankPlacement(placement)) return placement.to_hub_overall_rank;
   return null;
 }
 
-/** `POST /projects/{id}/band-rank/preview` body: anchors, `to_rank` alone, or `hub_rank` alone. */
-export type BandRankPreviewRequest = BandRankAnchorPlacement | BandRankToRankPlacement | BandRankHubRankPlacement;
+/** `POST /projects/{id}/band-rank/preview` body: anchors, or exactly one rank field. */
+export type BandRankPreviewRequest = BandRankPlacement;
 
 /** `POST /projects/{id}/band-rank`: the previewed placement plus its token. */
 export type BandRankMoveRequest = BandRankPreviewRequest & { preview_token: string };
 
-/** The wire body for a placement: only the keys of its own form, so a `to_rank`
- *  / `hub_rank` request never carries anchor keys (the server answers 422 to both). */
+/** The wire body for a placement: only the keys of its own form, so a rank-field
+ *  request never carries anchor keys (the server answers 422 to both). */
 export function placementBody(placement: BandRankPlacement): BandRankPreviewRequest {
   if (isToRankPlacement(placement)) return { to_rank: placement.to_rank };
   if (isHubRankPlacement(placement)) return { hub_rank: placement.hub_rank };
+  if (isOverallRankPlacement(placement)) return { to_overall_rank: placement.to_overall_rank };
+  if (isHubOverallRankPlacement(placement)) return { to_hub_overall_rank: placement.to_hub_overall_rank };
   return { before_project_id: placement.before_project_id, after_project_id: placement.after_project_id };
 }
 

@@ -98,6 +98,13 @@ function card(id: string, overrides: Partial<PriorityBoardCard> = {}): PriorityB
     band_rank: 1,
     hub_rank: overrides.band_rank === undefined ? 1 : overrides.band_rank,
     hub_band_size: null,
+    // P67 (ADR 0076): a P1 fixture — the continuous numbers equal the in-band ones (no higher band).
+    overall_rank: overrides.band_rank === undefined ? 1 : overrides.band_rank,
+    overall_rank_first: null,
+    overall_rank_last: null,
+    hub_overall_rank: overrides.hub_rank !== undefined ? overrides.hub_rank : overrides.band_rank === undefined ? 1 : overrides.band_rank,
+    hub_overall_rank_first: null,
+    hub_overall_rank_last: null,
     frozen: false,
     ...overrides,
   };

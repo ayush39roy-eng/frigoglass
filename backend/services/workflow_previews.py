@@ -39,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import domain_constants as dc
 from models.enums import WorkflowStepKind
-from models.workflow import WorkflowLeadTime, WorkflowStepTemplate
+from models.workflow import GLOBAL_TEMPLATE, WorkflowLeadTime, WorkflowStepTemplate
 from scheduling.template_timeline import TEMPLATE_FLAGS, TemplateTimeline, template_timeline
 from scheduling.types import WorkflowStepTemplate as SchedWorkflowStepTemplate
 from scheduling.workflow import Workflow, booked_hold_weeks, build_workflows
@@ -170,7 +170,9 @@ async def load_workflow_in_force(db: AsyncSession, workflow_id: str) -> Workflow
     templates = (
         (
             await db.execute(
-                select(WorkflowStepTemplate).where(WorkflowStepTemplate.workflow_id == workflow_id)
+                select(WorkflowStepTemplate).where(
+                    WorkflowStepTemplate.workflow_id == workflow_id, GLOBAL_TEMPLATE
+                )
             )
         )
         .scalars()
@@ -251,7 +253,9 @@ async def load_category_previews(
     templates = (
         (
             await db.execute(
-                select(WorkflowStepTemplate).where(WorkflowStepTemplate.workflow_id == workflow_id)
+                select(WorkflowStepTemplate).where(
+                    WorkflowStepTemplate.workflow_id == workflow_id, GLOBAL_TEMPLATE
+                )
             )
         )
         .scalars()

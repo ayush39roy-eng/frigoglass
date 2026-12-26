@@ -169,7 +169,11 @@ async def _validate_allowed_stages(db: AsyncSession, allowed_stages: list[str]) 
         return
     result = await db.execute(
         select(WorkflowStepTemplate.id, WorkflowStepTemplate.kind).where(
-            WorkflowStepTemplate.id.in_(allowed_stages)
+            WorkflowStepTemplate.id.in_(allowed_stages),
+            # ADR 0078 (R69-4 as ruled): a project-only step (live or
+            # removed) is never a chamber stage; it reaches a chamber only
+            # through its own `chamber_ids`.
+            WorkflowStepTemplate.project_id.is_(None),
         )
     )
     found = {row.id: row.kind for row in result.all()}

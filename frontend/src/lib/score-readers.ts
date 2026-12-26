@@ -19,7 +19,9 @@ export function invalidateScoreReaders(queryClient: QueryClient): void {
 
 /** Project fields every project view shows (register, Dashboard, Gantt,
  *  boards, Matrix): a PATCH that sends one of them re-reads them all. */
-const PROJECT_VIEW_FIELDS = ['status', 'priority', 'leader_engineer_id', 'hub_id', 'category', 'type'] as const;
+// P68 (ADR 0077): `step_helpers` changes the served Multi-resource badge on the
+// board, register and Gantt.
+const PROJECT_VIEW_FIELDS = ['status', 'priority', 'leader_engineer_id', 'hub_id', 'category', 'type', 'step_helpers'] as const;
 
 /**
  * Owner 2026-11-23 ("I change the status but it is still not updated"): a

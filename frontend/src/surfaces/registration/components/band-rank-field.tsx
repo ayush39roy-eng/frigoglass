@@ -4,21 +4,35 @@ import type { PriorityMoveApi } from '@/components/shared/priority-move/priority
 import { BandRankInput } from '@/surfaces/priority-board/components/band-rank-controls';
 import { GlobalRankMarker } from '@/components/shared/global-rank-marker';
 import { HubRankFlag } from '@/components/shared/hub-rank-flag';
-import { hubRankScope, rankTooltip } from '@/lib/hub-rank';
+import { hubRankScope, rankFactsOf, rankRangeHint, rankTooltip } from '@/lib/hub-rank';
 import type { ProjectPriority } from '@/types/enums';
 
-import { RANK_WHEN_SAVED, useRequestBandRank } from './band-rank-request';
+import { RANK_WHEN_SAVED, useRequestBandRank, type TypedRankKind } from './band-rank-request';
 
 /**
  * P54 (ADR 0064): change a project's rank inside its priority band from
  * Project Registration — the register's Rank column and the edit form's
  * "Rank in P1: n of m". The same typed input as the Priority board
  * (`BandRankInput`) and the same request. P60 (ADR 0068): the rank shown and
- * edited is the HUB rank, sent as `{ hub_rank }` (the global rank is on hover), through the page's shared priority-move host, which opens the
- * preview side panel; Confirm applies and recalculates, exactly as on the
- * board (P47 conflicts and the P49 reload hold live in that shared flow). The
- * server resolves the position and answers 422 `BAD_RANK` past the end.
+ * edited is the HUB rank (the global rank is on hover). P67 (ADR 0076): both are
+ * the continuous numbers (`hub_overall_rank` / `overall_rank`, P2 starts where
+ * P1 ends), the typed one sent as `{ to_hub_overall_rank }`, with the served
+ * range as a hint ("P2 ranks in PD-India are 33–44"). It goes through the
+ * page's shared priority-move host, which opens the preview side panel; Confirm
+ * applies and recalculates, exactly as on the board (P47 conflicts and the P49
+ * reload hold live in that shared flow). The server converts the number and
+ * answers 422 `RANK_OUTSIDE_BAND` (naming the range) outside the band.
  */
+
+/** The six served P67 numbers a rank control reads (any project row has them). */
+export interface ServedRanks {
+  hub_overall_rank: number | null;
+  hub_overall_rank_first: number | null;
+  hub_overall_rank_last: number | null;
+  overall_rank: number | null;
+  overall_rank_first: number | null;
+  overall_rank_last: number | null;
+}
 
 /**
  * The served rank as the board's input; `pending` from the request until the
@@ -35,6 +49,10 @@ export function EditableBandRank({
   dense = false,
   scope,
   tooltip = null,
+  hint = null,
+  hintVisible = false,
+  kind = 'hub',
+  marker = null,
 }: {
   host: PriorityMoveApi | null;
   canMove: boolean;
@@ -42,15 +60,29 @@ export function EditableBandRank({
   projectName: string;
   status: string | null;
   band: ProjectPriority;
-  /** P60 (ADR 0068): the served HUB rank. */
+  /** P60 (ADR 0068) / P67 (ADR 0076): the served continuous HUB number (`hub_overall_rank`). */
   rank: number;
   dense?: boolean;
   /** P60: "PD-India · P1" — where the hub rank counts. */
   scope?: string;
   /** P60: the served rank tooltip (hub line, plus the global line without a hub filter). */
   tooltip?: string | null;
+  /** P67: the served range, "P2 ranks in PD-India are 33–44"; the input's description. */
+  hint?: string | null;
+  /** P67: show the hint as text (the form); otherwise it is for screen readers only. */
+  hintVisible?: boolean;
+  /** P67: which number `rank` is — the hub one (default) or the overall one. */
+  kind?: TypedRankKind;
+  /** Rendered right after the number, before the hint (the form's globe marker). */
+  marker?: React.ReactNode;
 }): React.JSX.Element {
   const request = useRequestBandRank(host);
+  const hintId = React.useId();
+  const hintNode = hint ? (
+    <span id={hintId} className={hintVisible ? 'whitespace-nowrap text-text-muted' : 'sr-only'} data-testid="band-rank-hint">
+      {hint}
+    </span>
+  ) : null;
   const [pending, setPending] = React.useState(false);
   const mounted = React.useRef(true);
   React.useEffect(() => {
@@ -61,48 +93,59 @@ export function EditableBandRank({
   }, []);
   if (!canMove || host === null) {
     return (
-      <span
-        className="font-mono text-2xs font-semibold tabular-nums text-text"
-        data-numeric=""
-        data-testid="band-rank-readonly"
-        title={tooltip ?? undefined}
-      >
-        {rank}
-      </span>
+      <>
+        <span
+          className="font-mono text-2xs font-semibold tabular-nums text-text"
+          data-numeric=""
+          data-testid="band-rank-readonly"
+          title={tooltip ?? undefined}
+        >
+          {rank}
+        </span>
+        {marker}
+        {hintVisible ? hintNode : null}
+      </>
     );
   }
   return (
-    <BandRankInput
-      name={projectName}
-      band={band}
-      rank={rank}
-      inert={host.busy}
-      pending={pending}
-      dense={dense}
-      {...(scope ? { scope } : {})}
-      tooltip={tooltip}
-      onSubmit={(toRank) => {
-        setPending(true);
-        request(
-          { projectId, projectName, priority: band, status },
-          rank,
-          toRank,
-          () => {
-            if (mounted.current) setPending(false);
-          },
-          scope,
-        );
-      }}
-    />
+    <>
+      <BandRankInput
+        name={projectName}
+        band={band}
+        rank={rank}
+        inert={host.busy}
+        pending={pending}
+        dense={dense}
+        {...(scope ? { scope } : {})}
+        tooltip={tooltip}
+        {...(hintNode ? { describedBy: hintId } : {})}
+        onSubmit={(toRank) => {
+          setPending(true);
+          request(
+            { projectId, projectName, priority: band, status },
+            rank,
+            toRank,
+            () => {
+              if (mounted.current) setPending(false);
+            },
+            scope,
+            kind,
+          );
+        }}
+      />
+      {marker}
+      {hintNode}
+    </>
   );
 }
 
 /**
  * ADR 0064 R3: the form's line next to Priority. Edit mode with the saved band
- * unchanged: "Rank in P1: 3 of 42" with the input. P60 (ADR 0068): the hub
- * rank, "Rank in PD-India · P1: 3 of 12", the global rank on hover and "G16". A new project, or a band
- * changed in the unsaved form: "Ranked last in its band when saved", input
- * disabled. Nothing without a chosen band.
+ * unchanged. P60 (ADR 0068): the hub rank, the global rank on hover and a globe
+ * marker. P67 (ADR 0076): continuous numbers with the served range as a hint,
+ * "Rank in PD-India · P2: 35 · P2 ranks in PD-India are 33–44". A new project,
+ * or a band changed in the unsaved form: "Ranked last in its band when saved",
+ * input disabled. Nothing without a chosen band.
  */
 export function BandRankField({
   mode,
@@ -111,13 +154,10 @@ export function BandRankField({
   projectId,
   projectName,
   status,
-  rank,
-  size,
+  ranks,
   host,
   canMove,
   hub = null,
-  globalRank = null,
-  globalSize = null,
   hubFiltered = false,
 }: {
   mode: 'create' | 'edit';
@@ -126,16 +166,12 @@ export function BandRankField({
   projectId: string | null;
   projectName: string;
   status: string | null;
-  /** P60 (ADR 0068): the served `hub_rank` / `hub_band_size`. */
-  rank: number | null;
-  size: number | null;
+  /** P67 (ADR 0076): the served continuous numbers and ranges; null for a new project. */
+  ranks: ServedRanks | null;
   host: PriorityMoveApi | null;
   canMove: boolean;
   /** P60: the hub name, for "PD-India · P1". */
   hub?: string | null;
-  /** P60: the served global `band_rank` / `band_size` (hover + "G16"). */
-  globalRank?: number | null;
-  globalSize?: number | null;
   /** P60: a hub filter is active on the screen — the hub rank only. */
   hubFiltered?: boolean;
 }): React.JSX.Element | null {
@@ -157,10 +193,10 @@ export function BandRankField({
     );
   }
   const scope = hubRankScope(hub, chosenPriority);
-  const tooltip = rankTooltip(
-    { priority: chosenPriority, hub, hub_rank: rank, hub_band_size: size, band_rank: globalRank, band_size: globalSize },
-    hubFiltered,
-  );
+  const facts = rankFactsOf(ranks ?? {}, chosenPriority, hub);
+  const rank = ranks?.hub_overall_rank ?? null;
+  const tooltip = rankTooltip(facts, hubFiltered);
+  const hint = rankRangeHint(facts, 'hub');
   return (
     <div className="flex items-center gap-2 text-2xs text-text-muted" data-testid="reg-band-rank" title={tooltip ?? undefined}>
       <span>Rank in {scope}:</span>
@@ -179,13 +215,10 @@ export function BandRankField({
             rank={rank}
             scope={scope}
             tooltip={tooltip}
+            hint={hint}
+            hintVisible
+            marker={<GlobalRankMarker rank={ranks?.overall_rank} hidden={hubFiltered} />}
           />
-          {size !== null ? (
-            <span className="tabular-nums" data-numeric="">
-              of {size}
-            </span>
-          ) : null}
-          <GlobalRankMarker bandRank={globalRank} hidden={hubFiltered} />
         </>
       )}
     </div>

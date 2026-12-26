@@ -73,6 +73,7 @@ from api.routers.priorities import router as priorities_router  # noqa: E402
 from api.routers.priority_board import router as priority_board_router  # noqa: E402
 from api.routers.project_access import router as project_access_router  # noqa: E402
 from api.routers.project_leaders import router as project_leaders_router  # noqa: E402
+from api.routers.project_only_steps import router as project_only_steps_router  # noqa: E402
 from api.routers.projects import router as projects_router  # noqa: E402
 from api.routers.reference import router as reference_router  # noqa: E402
 from api.routers.scenarios import router as scenarios_router  # noqa: E402
@@ -222,6 +223,7 @@ app.include_router(currency_rates_router)
 app.include_router(reference_router)
 app.include_router(projects_router)
 app.include_router(project_leaders_router)
+app.include_router(project_only_steps_router)
 app.include_router(engineers_router)
 app.include_router(chambers_router)
 app.include_router(priorities_router)

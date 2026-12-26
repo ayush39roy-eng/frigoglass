@@ -14,6 +14,7 @@ import { usePrefersReducedMotion } from '@/lib/use-prefers-reduced-motion';
 import { PriorityMoveControl } from '@/components/shared/priority-move/priority-move-control';
 import { TrackingStatusChip } from '@/components/shared/tracking-status-chip';
 import { VipBadge } from '@/components/shared/vip-badge';
+import { MultiResourceBadge } from '@/components/shared/multi-resource-badge';
 
 import {
   clampZoomPx,
@@ -736,6 +737,9 @@ function ProjectLeftCell({
               <span className="flex min-w-0 items-center gap-1 text-2xs text-text-muted">
                 <RowWeeks project={project} />
                 {project.is_vip ? <VipBadge className="px-1 py-px" /> : null}
+                {project.multi_resource === true ? (
+                  <MultiResourceBadge className="px-1 py-px" countsTowardYear={project.counts_toward_year} />
+                ) : null}
                 <TrackingStatusChip status={project.tracking_status} className="px-1 py-px" />
                 {extra ? extra(project) : null}
               </span>

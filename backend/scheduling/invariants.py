@@ -239,12 +239,32 @@ from scheduling.greedy import (
     project_queue_tier,
     run_greedy_sgs,
 )
-from scheduling.leaders import LeaderTeam, exact_fte
+from scheduling.leaders import LeaderTeam, exact_fte, is_inactive
 from scheduling.passed import PassedStepRow, passing_step_ids
+from scheduling.project_steps import (
+    chambers_with_project_steps,
+    project_step_ids,
+    project_workflow,
+    table_lead_weeks,
+)
+from scheduling.step_helpers import (
+    HELPER_WARNING_CODES,
+    HelperPlan,
+    booked_leader_ids,
+    effective_help_days,
+    helper_span,
+    helper_weeks_booked,
+    leader_rate,
+    multi_resource,
+    row_engineer_weeks,
+    schedules_first,
+    sorted_helpers,
+)
 from scheduling.types import (
     LAB_CONSUMPTION_PER_PROJECT_WEEK,
     PLAN_WEEK_MAX,
     PLAN_WEEK_MIN,
+    EngineerInput,
     ProjectInput,
     ProjectScheduleOutcome,
     ScheduleInput,
@@ -333,9 +353,32 @@ class _Ctx:
     # ADR 0075 (I71): the leader team of every project with one, built from
     # the input. Empty without any.
     teams: Mapping[str, LeaderTeam] = field(default_factory=dict)
+    # ADR 0077 (I73(f)): `step_helpers.multi_resource` and key 2
+    # `schedules_first` of every analysed project, from the run input.
+    multi: Mapping[str, bool] = field(default_factory=dict)
+    first: Mapping[str, bool] = field(default_factory=dict)
 
     def plan(self, project_id: str) -> ProjectPlan | None:
         return self.plans.get(project_id)
+
+    def workflow_of(self, project: ProjectInput) -> Workflow | None:
+        """ADR 0078 (R69-6): the project's own workflow (its analysed plan's,
+        else built from the input), or its workflow template when the
+        project DAG is invalid; None for an unknown workflow."""
+
+        plan = self.plans.get(project.project_id)
+        if plan is not None:
+            return plan.workflow
+        wf = self.workflows.get(project.workflow_id)
+        if wf is None:
+            return None
+        own, error = project_workflow(project, wf)
+        return own if error is None else wf
+
+    def schedules_first(self, project: ProjectInput) -> bool:
+        """Key 2 (ADR 0077 as ruled) on the run input."""
+
+        return self.first.get(project.project_id, project.is_vip or project.keep_first)
 
     def engineer_weeks(self, project_id: str, step: StepSchedule) -> list[tuple[str, range]]:
         """`(engineer_id, weeks)` a design row books: its `effective_weeks`
@@ -343,13 +386,26 @@ class _Ctx:
         member listed in `leader_team`."""
 
         weeks = self.effective_weeks(project_id, step)
-        if len(weeks) == 0:
-            return []
-        if step.leader_team is not None:
-            return [(eid, weeks) for eid, _fte in step.leader_team]
-        if step.assigned_engineer_id is None:
-            return []
-        return [(step.assigned_engineer_id, weeks)]
+        out: list[tuple[str, range]] = []
+        if len(weeks) != 0:
+            if step.leader_team is not None:
+                out = [(eid, weeks) for eid, _fte in step.leader_team]
+            elif step.assigned_engineer_id is not None:
+                out = [(step.assigned_engineer_id, weeks)]
+        if step.helpers:
+            # ADR 0077 (I73(e)): a helper's weeks, read through the one
+            # per-engineer split of the row (`row_engineer_weeks`), from the
+            # current week on (capacity is tracked from CURRENT_WEEK).
+            helper_ids = {h.engineer_id for h in step.helpers}
+            cw = self.schedule_input.current_week
+            by_engineer: dict[str, list[int]] = defaultdict(list)
+            for eid, week, _effort in row_engineer_weeks(step):
+                if eid in helper_ids and week >= cw:
+                    by_engineer[eid].append(week)
+            for eid in sorted(by_engineer):
+                wks = sorted(set(by_engineer[eid]))
+                out.append((eid, range(wks[0], wks[-1] + 1)))
+        return out
 
     def is_passed(self, project_id: str, step_id: str) -> bool:
         """ADR 0072 (I68): R63-1 holds for the step on the run input."""
@@ -424,9 +480,62 @@ class _Ctx:
             # The row is shown from actual_start_week, but only the tail
             # `[end - remaining_span + 1 .. end]` is booked (DOMAIN_RULES
             # progress; ADR 0032 stretches a design tail by the leader's FTE).
-            start = max(start, step.end_week - sp.remaining_span + 1)
+            # ADR 0077 (R68-7): a tail with helpers spans `D` over the helpers
+            # the row lists (`tail_span`).
+            start = max(start, step.end_week - self.tail_span(project_id, step) + 1)
         start = max(start, self._held_from(step))
         return range(max(start, self.schedule_input.current_week), step.end_week + 1)
+
+    def tail_span(self, project_id: str, step: StepSchedule) -> int:
+        """The booked length of an In Progress / Blocked design tail: the
+        plan's `remaining_span` (ceil(r / F)), or (ADR 0077, R68-7 as ruled)
+        for a step with helpers in the input the R68-5 `D` over the helpers
+        the row lists, with their input `n_i`."""
+
+        plan = self.plans.get(project_id)
+        sp = plan.steps.get(step.step_id) if plan is not None else None
+        if sp is None:
+            return 0
+        listed = self.listed_helpers(project_id, step)
+        if listed is None or plan is None:
+            return sp.remaining_span
+        rate = leader_rate(plan.project, self.engineers_by_id)
+        if rate is None:
+            return sp.remaining_span
+        return helper_span(sp.remaining, rate, listed)
+
+    @property
+    def engineers_by_id(self) -> dict[str, EngineerInput]:
+        return {e.engineer_id: e for e in self.schedule_input.engineers}
+
+    def listed_helpers(self, project_id: str, step: StepSchedule) -> list[HelperPlan] | None:
+        """ADR 0077: the helpers a design row lists, as `HelperPlan`s with
+        their input FTE and input `n_i` (R68-4; a listed helper not in the
+        input or the step's helpers is skipped, I73(b) reports it). None when
+        the input has no helper on the step."""
+
+        project = self.projects.get(project_id)
+        plan = self.plans.get(project_id)
+        if project is None or plan is None:
+            return None
+        inputs = {h.engineer_id: h for h in project.step_helpers if h.step_id == step.step_id}
+        if not inputs:
+            return None
+        sp = plan.steps.get(step.step_id)
+        engineers = self.engineers_by_id
+        out: list[HelperPlan] = []
+        for b in step.helpers or ():
+            h, eng = inputs.get(b.engineer_id), engineers.get(b.engineer_id)
+            if h is None or eng is None or sp is None:
+                continue
+            days = effective_help_days(
+                h,
+                status=sp.status,
+                actual_start_week=sp.actual_start_week,
+                current_week=self.schedule_input.current_week,
+            )
+            out.append(HelperPlan(b.engineer_id, eng.fte, exact_fte(eng.fte), days))
+        return out
 
     @staticmethod
     def _held_from(step: StepSchedule) -> int:
@@ -484,6 +593,7 @@ def _build_ctx(
         categories = None
 
     fte_by_engineer = {e.engineer_id: e.fte for e in schedule_input.engineers}
+    engineers_by_id = {e.engineer_id: e for e in schedule_input.engineers}
     for project in sorted(schedule_input.projects, key=lambda p: p.project_id):
         if project.status not in dc.SCHEDULABLE_STATUS_ORDER:
             continue
@@ -496,8 +606,15 @@ def _build_ctx(
             continue
         if project.frozen and project.actual_start_week is None:
             continue
+        # ADR 0077 / 0078: the project's own workflow and the run's helper
+        # context, exactly as the run analyses it.
         plans[project.project_id] = analyse_project(
-            project, wf, table, leader_fte=leader_fte_of(project, fte_by_engineer)
+            project,
+            wf,
+            table,
+            leader_fte=leader_fte_of(project, fte_by_engineer),
+            current_week=schedule_input.current_week,
+            engineers_by_id=engineers_by_id,
         )
 
     ctx = _Ctx(
@@ -519,7 +636,6 @@ def _build_ctx(
     }
     if pins:
         ctx = replace(ctx, pins=pins)
-    engineers_by_id = {e.engineer_id: e for e in schedule_input.engineers}
     teams = {
         pid: LeaderTeam.of(projects[pid], engineers_by_id)
         for pid in sorted(plans)
@@ -527,6 +643,12 @@ def _build_ctx(
     }
     if teams:
         ctx = replace(ctx, teams=teams)
+    # ADR 0077 (I73(f)): the one multi-resource function on the run input.
+    multi = {
+        pid: multi_resource(projects[pid], plans[pid], engineers_by_id) for pid in sorted(plans)
+    }
+    first = {pid: schedules_first(projects[pid], multi[pid]) for pid in sorted(plans)}
+    ctx = replace(ctx, multi=multi, first=first)
     return ctx, violations
 
 
@@ -670,6 +792,8 @@ def validate_invariants(
     violations.extend(_check_i67_partial_room(ctx))
     violations.extend(_check_i68_passed_steps(ctx))
     violations.extend(_check_i71_leader_team(ctx))
+    violations.extend(_check_i73_step_helpers(ctx))
+    violations.extend(_check_i74_project_steps(ctx))
     return tuple(violations)
 
 
@@ -1117,7 +1241,14 @@ def _check_i4_lab_chamber_eligibility(ctx: _Ctx) -> list[InvariantViolation]:
     region whose `allowed_stages` contains that step."""
 
     violations: list[InvariantViolation] = []
-    chambers = {c.chamber_id: c for c in ctx.schedule_input.chambers}
+    # ADR 0078 (R69-7 as ruled): a PS lab step's `chamber_ids` count as
+    # `allowed_stages` in the run input.
+    chambers = {
+        c.chamber_id: c
+        for c in chambers_with_project_steps(
+            ctx.schedule_input.chambers, ctx.schedule_input.projects
+        )
+    }
     for outcome in sorted(ctx.schedule_output.project_outcomes, key=lambda o: o.project_id):
         pid = outcome.project_id
         project = ctx.projects.get(pid)
@@ -1212,14 +1343,18 @@ def _input_lead(ctx: _Ctx, project: ProjectInput, step_id: str) -> int | None:
 
     if project.category is None:
         return None
-    table = ctx.lead_time_table.get((project.workflow_id, project.category, step_id))
-    if table is None:
-        return None
     own = sorted(
         r.lead_weeks
         for r in project.step_timing
         if r.step_id == step_id and r.lead_weeks is not None
     )
+    if step_id in project_step_ids(project):
+        # ADR 0078 (I74(c)): a project-only step's length is its own
+        # `lead_weeks`, never a table value.
+        return own[0] if own else None
+    table = table_lead_weeks(project, step_id, ctx.lead_time_table)
+    if table is None:
+        return None
     return own[0] if own else table
 
 
@@ -1230,7 +1365,7 @@ def _input_eff(ctx: _Ctx, project: ProjectInput, step_id: str) -> int | None:
     `None` when the inputs cannot say (unknown workflow, step or lead-time
     row: other checks report those)."""
 
-    wf = ctx.workflows.get(project.workflow_id)
+    wf = ctx.workflow_of(project)
     if wf is None or step_id not in wf.steps_by_id:
         return None
     lead = _input_lead(ctx, project, step_id)
@@ -1288,7 +1423,7 @@ def _check_i5_complete_or_left_out(ctx: _Ctx) -> list[InvariantViolation]:
         if outcome.excluded:
             continue
         project = ctx.projects.get(pid)
-        workflow = ctx.workflows.get(project.workflow_id) if project is not None else None
+        workflow = ctx.workflow_of(project) if project is not None else None
         total = len(workflow.steps) if workflow else len(ctx.schedule_input.workflow_steps)
         if outcome.data_error is not None:
             if outcome.steps or outcome.left_out:
@@ -2072,11 +2207,15 @@ def _check_i21_effective_duration_span(ctx: _Ctx) -> list[InvariantViolation]:
                 )
             if sp.status == STATUS_NOT_STARTED:
                 span = step.end_week - step.start_week + 1
-                if span != sp.span:
+                # ADR 0077 (I21 amended by the P68-T02 ruling): with helpers on
+                # the step the span is the R68-5 `D` over the helpers the row
+                # lists (I73 governs them).
+                want = _row_span(ctx, pid, step, sp.duration, sp.span)
+                if span != want:
                     bad(
                         f"books weeks {step.start_week}..{step.end_week} ({span} weeks) but "
                         f"its effective duration {sp.duration} at the leader's FTE spans "
-                        f"{sp.span}"
+                        f"{want}"
                     )
                 continue
 
@@ -2104,13 +2243,27 @@ def _check_i21_effective_duration_span(ctx: _Ctx) -> list[InvariantViolation]:
                 continue
             tail_start = max(cw, pred_end + 1, sp.actual_start_week)
             tail = step.end_week - tail_start + 1
-            if tail != sp.remaining_span:
+            want_tail = ctx.tail_span(pid, step)  # ADR 0077: R68-5 D over listed helpers
+            if tail != want_tail:
                 bad(
                     f"{sp.status} tail {tail_start}..{step.end_week} is {tail} weeks but the "
                     f"remaining derived from the effective duration {sp.duration} is "
-                    f"{sp.remaining}, spanning {sp.remaining_span} at the leader's FTE"
+                    f"{sp.remaining}, spanning {want_tail} at the leader's FTE"
                 )
     return violations
+
+
+def _row_span(ctx: _Ctx, pid: str, step: StepSchedule, effort: int, plan_span: int) -> int:
+    """The span a searched design row must have: the plan's span, or (ADR
+    0077, I21 / I71 amended) for a step with helpers in the input, the R68-5
+    `D` over the helpers the row lists (`ceil(d / F)` when it lists none)."""
+
+    listed = ctx.listed_helpers(pid, step)
+    project = ctx.projects.get(pid)
+    if listed is None or project is None:
+        return plan_span
+    rate = leader_rate(project, ctx.engineers_by_id)
+    return plan_span if rate is None else helper_span(effort, rate, listed)
 
 
 def _check_i71_leader_team(ctx: _Ctx) -> list[InvariantViolation]:
@@ -2171,6 +2324,12 @@ def _check_i71_leader_team(ctx: _Ctx) -> list[InvariantViolation]:
                 or ctx.is_pinned(pid, row.step_id)
             ):
                 continue
+            if row.helpers is not None:
+                # I71 amended (P68-T02 ruling): with helpers, I73 governs the span.
+                weeks = range(row.start_week, row.end_week + 1)
+                if not team.supplies(weeks):
+                    bad(f"a member does not supply in some week of {weeks.start}..{weeks.stop - 1}")
+                continue
             member_ids = (
                 [eid for eid, _f in row.leader_team]
                 if row.leader_team is not None
@@ -2189,6 +2348,259 @@ def _check_i71_leader_team(ctx: _Ctx) -> list[InvariantViolation]:
             weeks = range(row.start_week, row.end_week + 1)
             if not team.supplies(weeks):
                 bad(f"a member does not supply in some week of {weeks.start}..{weeks.stop - 1}")
+    return out
+
+
+_I73_TOL = Fraction(1, 1_000_000)
+
+
+def _check_i73_step_helpers(ctx: _Ctx) -> list[InvariantViolation]:
+    """I73 (ADR 0077 as ruled at P68-T02), from the input:
+
+    - (a) a design row has `helpers` only if it is a searched Not Started row
+      or an In Progress / Blocked tail of a non-frozen project with work left
+      (not skipped, passed, Done, pinned or held);
+    - (b) each listed helper is a helper of the step in the input, in the
+      input with FTE > 0 (its row `fte` equals it), not a booked leader
+      member, listed once; `from_week` is the searched row's start or the
+      tail start `t` (>= cw and >= actual start); `weeks_booked = ceil(min(D,
+      n_i/5)) <= D` with the input `n_i`;
+    - (c) the span `D` (`end - start + 1`, or `end - t + 1` on a tail) is the
+      smallest meeting R68-5 over the listed helpers (also checked by I21);
+    - (d) every helper effort is in `[0, fte x weeks_booked]`, the leader side
+      is >= 0, and the per-engineer split (`row_engineer_weeks`) sums to
+      `duration_weeks` (1e-6);
+    - (e) is I1 over leaders and helpers (`_Ctx.engineer_weeks`);
+    - (f) each outcome's `multi_resource` equals R68-8 on the run input, and in
+      `scheduling_order` no project with `schedules_first` false precedes one
+      with it true within the same keys 1 and 1a;
+    - every `helper_warnings` code is one of `HELPER_WARNING_CODES` and names a
+      helper of the step.
+
+    (g) (no change without the feature) is the byte-identical golden suite."""
+
+    out: list[InvariantViolation] = []
+    cw = ctx.schedule_input.current_week
+    engineers = ctx.engineers_by_id
+
+    def bad(pid: str, sid: str | None, msg: str, eid: str | None = None) -> None:
+        where = f"project {pid!r}" + (f" step {sid!r}" if sid else "")
+        out.append(InvariantViolation("I73", f"{where}: {msg}", pid, sid, engineer_id=eid))
+
+    for outcome in sorted(ctx.schedule_output.project_outcomes, key=lambda o: o.project_id):
+        pid = outcome.project_id
+        want_multi = ctx.multi.get(pid, False)
+        if outcome.multi_resource != want_multi:
+            bad(pid, None, f"multi_resource={outcome.multi_resource} but R68-8 gives {want_multi}")
+        project = ctx.projects.get(pid)
+        plan = ctx.plans.get(pid)
+        if project is None:
+            continue
+        inputs: dict[str, dict[str, object]] = {}
+        for h in sorted_helpers(project.step_helpers):
+            inputs.setdefault(h.step_id, {})[h.engineer_id] = h
+        leader_ids = booked_leader_ids(project, engineers)
+        rate = leader_rate(project, engineers)
+        for row in sorted(outcome.steps, key=lambda r: (r.sequence_order, r.step_id)):
+            sid = row.step_id
+            step_inputs = inputs.get(sid, {})
+            for w in row.helper_warnings or ():
+                if w.code not in HELPER_WARNING_CODES:
+                    bad(pid, sid, f"helper warning code {w.code!r} is unknown", w.engineer_id)
+                if w.engineer_id not in step_inputs:
+                    bad(pid, sid, "a helper warning names no helper of the step", w.engineer_id)
+            if row.helper_warnings is not None and not row.helper_warnings:
+                bad(pid, sid, "helper_warnings is empty (None when there are none)")
+            if row.helpers is None:
+                continue
+            if not row.helpers:
+                bad(pid, sid, "helpers is empty (None when there are none)")
+                continue
+            sp = plan.steps.get(sid) if plan is not None else None
+            tail = sp is not None and sp.status in (STATUS_IN_PROGRESS, STATUS_BLOCKED)
+            if (
+                sp is None
+                or rate is None
+                or row.kind != "design"
+                or row.skipped
+                or row.passed
+                or project.frozen
+                or sp.status == STATUS_DONE
+                or ctx.is_pinned(pid, sid)
+                or ctx.is_passed(pid, sid)
+                or (plan is not None and sid in plan.held_step_ids)
+                or (sp.remaining if tail else sp.duration) <= 0
+            ):
+                bad(
+                    pid, sid, "lists helpers but is not a searched row or a tail with work (I73(a))"
+                )
+                continue
+            effort = sp.remaining if tail else sp.duration
+            listed = ctx.listed_helpers(pid, row) or []
+            span = helper_span(effort, rate, listed)
+            start = row.end_week - span + 1 if tail else row.start_week
+            if not tail and row.end_week - row.start_week + 1 != span:
+                bad(
+                    pid,
+                    sid,
+                    f"spans {row.end_week - row.start_week + 1} weeks, R68-5 gives {span} (I73(c))",
+                )
+            if tail and (
+                start < cw or (sp.actual_start_week is not None and start < sp.actual_start_week)
+            ):
+                bad(pid, sid, f"tail start {start} is before the current week or the actual start")
+            seen: set[str] = set()
+            by_id = {hp.engineer_id: hp for hp in listed}
+            for b in row.helpers:
+                eid = b.engineer_id
+                if eid in seen:
+                    bad(pid, sid, "a helper is listed twice", eid)
+                seen.add(eid)
+                eng = engineers.get(eid)
+                if eid not in step_inputs:
+                    bad(pid, sid, "a listed helper is not a helper of the step in the input", eid)
+                    continue
+                if eng is None or not (math.isfinite(eng.fte) and eng.fte > 0) or b.fte != eng.fte:
+                    bad(pid, sid, f"helper fte {b.fte} is not its input FTE > 0", eid)
+                    continue
+                if eid in leader_ids:
+                    bad(pid, sid, "a listed helper is a booked leader member", eid)
+                if b.from_week != start:
+                    bad(pid, sid, f"from_week={b.from_week} but the booking starts at {start}", eid)
+                hp = by_id.get(eid)
+                want_b = helper_weeks_booked(span, hp) if hp is not None else None
+                if hp is None or hp.days <= 0 or b.weeks_booked != want_b or b.weeks_booked > span:
+                    bad(
+                        pid, sid,
+                        f"weeks_booked={b.weeks_booked} but ceil(min(D={span}, n/5)) = {want_b}",
+                        eid,
+                    )  # fmt: skip
+                e = Fraction(str(b.effort))
+                if e < 0 or e > exact_fte(eng.fte) * b.weeks_booked + _I73_TOL:
+                    bad(
+                        pid,
+                        sid,
+                        f"helper effort {b.effort} is outside [0, fte x weeks_booked]",
+                        eid,
+                    )
+                if any(
+                    is_inactive(eng, w) for w in range(b.from_week, b.from_week + b.weeks_booked)
+                ):
+                    bad(pid, sid, "a helper is booked in a week it does not supply (R38-1)", eid)
+            helper_total = sum((Fraction(str(b.effort)) for b in row.helpers), Fraction(0))
+            if helper_total > effort + _I73_TOL:
+                bad(
+                    pid,
+                    sid,
+                    f"helper efforts {float(helper_total)} exceed the booked effort {effort}",
+                )
+            weekly: dict[int, Fraction] | None = None
+            if tail:
+                weekly = {}
+                done = Fraction(row.duration_weeks) - effort
+                if start > row.start_week and done > 0:
+                    for wk in range(row.start_week, start):
+                        weekly[wk] = done / (start - row.start_week)
+                    for wk in range(start, row.end_week + 1):
+                        weekly[wk] = Fraction(effort, span)
+                else:
+                    for wk in range(start, row.end_week + 1):
+                        weekly[wk] = Fraction(row.duration_weeks, span)
+            shares = row_engineer_weeks(row, weekly=weekly)
+            total = sum((x for _e, _w, x in shares), Fraction(0))
+            if abs(total - row.duration_weeks) > _I73_TOL:
+                bad(
+                    pid, sid, f"per-engineer shares sum to {float(total)}, not {row.duration_weeks}"
+                )
+            if any(x < 0 for _e, _w, x in shares):
+                bad(pid, sid, "a per-engineer share is negative (I73(d))")
+
+    order = ctx.schedule_output.scheduling_order
+    seen_later: dict[tuple[int, int], str] = {}
+    for pid in order:
+        p = ctx.projects.get(pid)
+        if p is None:
+            continue
+        tier = (0 if p.frozen else 1, 1 if project_queue_tier(p) else 0)
+        if not ctx.schedules_first(p):
+            seen_later.setdefault(tier, pid)
+        elif tier in seen_later:
+            bad(
+                pid,
+                None,
+                f"schedules first (key 2) but comes after {seen_later[tier]!r}, which does not, "
+                "with the same keys 1 and 1a (I73(f))",
+            )
+    return out
+
+
+def _check_i74_project_steps(ctx: _Ctx) -> list[InvariantViolation]:
+    """I74 (ADR 0078 as ruled), the parts checkable on one run:
+
+    - (c) no lead-time row names a project-only step, and a project whose
+      project-only step carries no `lead_weeks` is a data error (the table is
+      never read for it; I29 reads its `eff` from `lead_weeks`);
+    - R69-6: a project whose project DAG / row order is invalid on the run
+      input is a `data_error` with no rows (never a run-wide error), and a
+      valid one's rows carry the project's row order as `sequence_order`.
+
+    (a) / (d) / (e) are differential (golden tests)."""
+
+    out: list[InvariantViolation] = []
+    for lt in sorted(
+        ctx.schedule_input.lead_times, key=lambda r: (r.workflow_id, r.category, r.step_id)
+    ):
+        if lt.step_id.startswith("PS-"):
+            out.append(
+                InvariantViolation(
+                    "I74",
+                    f"the lead-time table has a row for project-only step {lt.step_id!r} (I74(c))",
+                    step_id=lt.step_id,
+                )
+            )
+    for pid in sorted(ctx.plans):
+        project = ctx.projects[pid]
+        if not (project.extra_steps or project.step_order):
+            continue
+        outcome = ctx.outcomes.get(pid)
+        if outcome is None:
+            continue
+        wf = ctx.workflows.get(project.workflow_id)
+        if wf is None:
+            continue
+        own, error = project_workflow(project, wf)
+        missing = sorted(
+            s.step_id
+            for s in project.extra_steps
+            if not any(
+                r.step_id == s.step_id and r.lead_weeks is not None for r in project.step_timing
+            )
+        )
+        if (error is not None or missing) and outcome.data_error is None:
+            why = (
+                error
+                if error is not None
+                else f"project-only step(s) {missing} carry no lead_weeks"
+            )
+            out.append(
+                InvariantViolation(
+                    "I74", f"project {pid!r}: {why}, but it is not a data_error", pid
+                )
+            )
+            continue
+        if error is None:
+            for row in outcome.steps:
+                step = own.steps_by_id.get(row.step_id)
+                if step is not None and row.sequence_order != step.sequence_order:
+                    out.append(
+                        InvariantViolation(
+                            "I74",
+                            f"project {pid!r} step {row.step_id!r}: sequence_order "
+                            f"{row.sequence_order} is not its row order {step.sequence_order}",
+                            pid,
+                            row.step_id,
+                        )
+                    )
     return out
 
 
@@ -2260,7 +2672,7 @@ def _check_i26_recorded_work_not_zeroed(ctx: _Ctx) -> list[InvariantViolation]:
     for project in sorted(ctx.schedule_input.projects, key=lambda p: p.project_id):
         if project.frozen or project.status not in dc.SCHEDULABLE_STATUS_ORDER:
             continue
-        wf = ctx.workflows.get(project.workflow_id)
+        wf = ctx.workflow_of(project)
         if wf is None or project.category is None:
             continue
         started = sorted(
@@ -2599,7 +3011,7 @@ def _check_i30_category_order(ctx: _Ctx) -> list[InvariantViolation]:
         head = (
             0 if p.frozen else 1,
             1 if project_queue_tier(p) else 0,
-            0 if p.is_vip else 1,
+            0 if ctx.schedules_first(p) else 1,  # key 2 (ADR 0077 as ruled)
             dc.PRIORITY_ORDER.index(p.priority),
             _band_rank_key(p.band_rank),
             dc.SCHEDULABLE_STATUS_ORDER[p.status],
@@ -2644,7 +3056,7 @@ def _check_i35_no_empty_project(ctx: _Ctx) -> list[InvariantViolation]:
             continue
         if is_not_scheduled_priority(project):
             continue  # R42-3: never scheduled; its bucket is NOT_SCHEDULED_PRIORITY
-        wf = ctx.workflows.get(project.workflow_id)
+        wf = ctx.workflow_of(project)
         if wf is None or project.category is None:
             continue
         effs = [_input_eff(ctx, project, step_id) for step_id in sorted(wf.steps_by_id)]
@@ -2701,7 +3113,7 @@ def _check_i37a_band_rank_order(ctx: _Ctx) -> list[InvariantViolation]:
         return (
             0 if p.frozen else 1,
             1 if project_queue_tier(p) else 0,
-            0 if p.is_vip else 1,
+            0 if ctx.schedules_first(p) else 1,  # key 2 (ADR 0077 as ruled)
             dc.PRIORITY_ORDER.index(p.priority),
             _band_rank_key(r),
         )
@@ -3544,7 +3956,7 @@ def _check_i64_lab_occupancy(ctx: _Ctx) -> list[InvariantViolation]:
         project = ctx.projects.get(pid)
         if project is None:
             continue
-        wf = ctx.workflows.get(project.workflow_id)
+        wf = ctx.workflow_of(project)
         for row in outcome.steps:
             if row.kind != "lab":
                 if row.lab_hold_weeks is not None:
@@ -3604,7 +4016,7 @@ def _check_i67_partial_room(ctx: _Ctx) -> list[InvariantViolation]:
         project = ctx.projects.get(pid)
         if project is None or outcome.excluded or outcome.data_error is not None:
             continue
-        wf = ctx.workflows.get(project.workflow_id)
+        wf = ctx.workflow_of(project)
         if wf is None:
             continue
         for row in outcome.steps:

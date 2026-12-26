@@ -50,7 +50,7 @@ from models.priority import PriorityScore
 from models.project import Project
 from models.schedule import ScheduleRun, ScheduleRunProjectOutcome, ScheduleRunProjectStep
 from models.user import User
-from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate
+from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate, project_templates_filter
 from models.workspace import ProjectComment, ProjectFile
 from scheduling.weeks import plan_year_end_week
 from scheduling.workflow import derive_remaining, fte_span, is_valid_fte
@@ -67,7 +67,7 @@ from schemas.workspace import (
     WorkspaceStage,
 )
 from services.active_run import get_active_run, slip_weeks
-from services.band_rank import band_sizes, with_band_size
+from services.band_rank import OVERALL_RANK_FIELDS, band_sizes, with_band_size
 from services.display_labels import stage_status_label
 from services.hub_scope import hub_scope_filter, is_engineer_self_scoped, is_hub_in_scope
 from services.outcome_buckets import outcome_bucket
@@ -762,7 +762,11 @@ async def build_workspace(
         (
             await db.execute(
                 select(WorkflowStepTemplate)
-                .where(WorkflowStepTemplate.workflow_id == project.workflow_id)
+                .where(
+                    WorkflowStepTemplate.workflow_id == project.workflow_id,
+                    # ADR 0078: the workflow's steps and this project's own.
+                    project_templates_filter(project.id),
+                )
                 .order_by(WorkflowStepTemplate.sequence_order)
             )
         )
@@ -779,6 +783,14 @@ async def build_workspace(
         .all()
     )
     live_by_step = {r.step_template_id: r for r in live_rows}
+    # ADR 0078 (R69-5): the project's own row order.
+    templates = sorted(
+        templates,
+        key=lambda t: (
+            live_by_step[t.id].sequence_order if t.id in live_by_step else t.sequence_order,
+            t.id,
+        ),
+    )
     # ADR 0046 OR-1: the kinds that follow the project's own effort figure.
     own_kinds = row_own_effort_kinds(live_rows, {t.id: t.kind for t in templates})
 
@@ -885,7 +897,9 @@ async def build_workspace(
                 code=t.code,
                 name=t.name,
                 kind=t.kind,
-                sequence_order=t.sequence_order,
+                sequence_order=(
+                    live.sequence_order if live is not None else t.sequence_order
+                ),
                 predecessor_ids=list(t.predecessor_ids or []),
                 duration_weeks=duration,
                 # P33-T08: the project's own copy of its template length.
@@ -927,6 +941,7 @@ async def build_workspace(
                     if run_step is not None
                     else None,
                 ),
+                is_project_step=t.project_id is not None,
             )
         )
 
@@ -1030,7 +1045,14 @@ async def build_workspace(
                 name: getattr(project, name)
                 for name in WorkspaceProject.model_fields
                 if name
-                not in ("hub", "leader_engineer_name", "band_size", "hub_rank", "hub_band_size")
+                not in (
+                    "hub",
+                    "leader_engineer_name",
+                    "band_size",
+                    "hub_rank",
+                    "hub_band_size",
+                    *OVERALL_RANK_FIELDS,
+                )
                 and name not in _FINANCIAL_FIELDS
             },
             **_financials(project, principal),
@@ -1043,6 +1065,14 @@ async def build_workspace(
     # P54 (ADR 0064 R1): `WorkspaceProject extends ProjectRead`, so it serves
     # the same read-only `band_rank` / `band_size`.
     project_payload = with_band_size(project_payload, await band_sizes(db))
+    # P68 (ADR 0077 R68-8): the served badge.
+    from services.multi_resource import served_multi_resource
+
+    project_payload = project_payload.model_copy(
+        update={
+            "multi_resource": (await served_multi_resource(db, [project])).get(project.id, False)
+        }
+    )
 
     file_names = await user_names(db, [f.uploaded_by_user_id for f in files])
     return WorkspaceRead(

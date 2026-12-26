@@ -14,7 +14,8 @@ import { formatCurrency, formatDecimal, formatPlanWeek } from '@/lib/format';
 import { NOT_APPLICABLE_LABEL, rowPriorityNotApplicable } from '@/lib/priority-applicability';
 import { queryKeys } from '@/lib/query-keys';
 import { invalidateProjectWriteReaders, invalidateScoreReaders } from '@/lib/score-readers';
-import { leaderTeamText, withServedLeaderIds } from '@/lib/leader-team';
+import { leaderTeamText } from '@/lib/leader-team';
+import { helperText, STEP_HELPER_COPY, withServedEditFields } from '@/lib/step-helpers';
 import { scoringTagsText } from '@/lib/scoring-tags';
 import { useEditConflict } from '@/lib/use-edit-conflict';
 import { useProjectConflictFormat } from '@/lib/use-project-conflict-format';
@@ -25,7 +26,7 @@ import type { ProjectCreateRequest } from '@/surfaces/registration/api/types';
 import { FormSubmitError } from '@/surfaces/registration/components/form-submit-error';
 import { ProjectForm } from '@/surfaces/registration/components/project-form';
 import { GlobalRankMarker } from '@/components/shared/global-rank-marker';
-import { hubRankScope, rankTooltip } from '@/lib/hub-rank';
+import { hubRankScope, rankFactsOf, rankTooltip } from '@/lib/hub-rank';
 import { identityChanges } from '@/surfaces/projects/lib/identity-patch';
 
 import type { WorkspaceResponse } from '../api/types';
@@ -79,8 +80,8 @@ export function DetailsPanel({
       if (Object.keys(changes).length === 0) return null;
       const sent = await sendEditWithBase({
         body: changes,
-        // P66: `base` of a changed team is the served team's ids.
-        original: withServedLeaderIds(startedFrom),
+        // P66 / P68: `base` of a changed team / helper list is the served list.
+        original: withServedEditFields(startedFrom),
         send: (withBase) => updateProject(p.id, withBase),
         ask: conflict.ask,
         onUseTheirs: () => queryClient.invalidateQueries({ queryKey: queryKeys.projectWorkspace(p.id) }),
@@ -161,20 +162,33 @@ export function DetailsPanel({
                   </span>
                 }
               />
+              {/* P68 (ADR 0077): the step helpers, read-only; edited in the project's Edit form. */}
+              <Field
+                label={STEP_HELPER_COPY.legend}
+                wide
+                value={
+                  <span data-testid="details-step-helpers">
+                    {(p.step_helpers ?? []).length === 0
+                      ? 'None'
+                      : (p.step_helpers ?? []).map((h) => `${h.step_name}: ${helperText(h)}`).join(' · ')}
+                  </span>
+                }
+              />
               <Field label="Priority" value={rowPriorityNotApplicable(p) ? NOT_APPLICABLE_LABEL : (p.priority ?? '—')} />
-              {/* P60 (ADR 0068): the served hub rank; the global rank on hover and "G16" (no hub filter here). */}
+              {/* P60 (ADR 0068) + P67 (ADR 0076): the served continuous hub number; the overall
+                  number on hover and the globe marker (no hub filter here). */}
               <Field
                 label="Rank"
                 value={
-                  p.priority !== null && typeof p.hub_rank === 'number' && !rowPriorityNotApplicable(p) ? (
+                  p.priority !== null && typeof p.hub_overall_rank === 'number' && !rowPriorityNotApplicable(p) ? (
                     <span
                       className="inline-flex items-center gap-1 tabular-nums"
                       data-numeric=""
                       data-testid="details-hub-rank"
-                      title={rankTooltip({ priority: p.priority, hub: p.hub, hub_rank: p.hub_rank, hub_band_size: p.hub_band_size, band_rank: p.band_rank, band_size: p.band_size }, false) ?? undefined}
+                      title={rankTooltip(rankFactsOf(p, p.priority, p.hub), false) ?? undefined}
                     >
-                      #{p.hub_rank} in {hubRankScope(p.hub, p.priority)}
-                      <GlobalRankMarker bandRank={p.band_rank} hidden={false} />
+                      #{p.hub_overall_rank} in {hubRankScope(p.hub, p.priority)}
+                      <GlobalRankMarker rank={p.overall_rank} hidden={false} />
                     </span>
                   ) : (
                     '—'

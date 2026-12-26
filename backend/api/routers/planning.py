@@ -456,6 +456,7 @@ async def resource_load(
                 ScheduleRunProjectStep.leader_segments,
                 ScheduleRunProjectStep.id,
                 ScheduleRunProjectStep.leader_team,
+                ScheduleRunProjectStep.helpers,
             )
             .join(Project, ScheduleRunProjectStep.project_id == Project.id)
             .where(
@@ -470,12 +471,13 @@ async def resource_load(
         if engineers:
             shown = {e.id for e in engineers}
             handover_ids: list[uuid.UUID] = []
-            for step_id, duration, eng_id, _, _hold, _s, _e, segments, row_id, team in (
+            for step_id, duration, eng_id, _, _hold, _s, _e, segments, row_id, team, helpers in (
                 await db.execute(base.where(books_engineer_filter(shown)))
             ).all():
                 if kinds.get(step_id) != WorkflowStepKind.DESIGN:
                     continue
-                if segments or team:
+                if segments or team or helpers:
+                    # ADR 0077 (R68-9): a helper row is split by the engine.
                     handover_ids.append(row_id)
                 elif eng_id is not None:
                     eng_load[eng_id] += duration

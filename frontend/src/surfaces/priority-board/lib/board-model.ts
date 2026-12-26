@@ -175,10 +175,16 @@ export function slotForIndex(index: number, draggedIndex: number): number {
  * anchor (the band closes the gap the card leaves). The server decides the rank
  * written; this never feeds anything back. Null when a rank is not served.
  */
-export function positionForPlacement(cards: readonly DisplayCard[], draggedId: string, placement: BandRankAnchorPlacement): number | null {
-  const own = cards.find((c) => c.card.project_id === draggedId)?.card.band_rank ?? null;
+export function positionForPlacement(
+  cards: readonly DisplayCard[],
+  draggedId: string,
+  placement: BandRankAnchorPlacement,
+  /** P67 (ADR 0076): `overall_rank` for the continuous number the user sees. */
+  key: 'band_rank' | 'overall_rank' = 'band_rank',
+): number | null {
+  const own = cards.find((c) => c.card.project_id === draggedId)?.card[key] ?? null;
   const anchorId = placement.before_project_id ?? placement.after_project_id;
-  const anchor = cards.find((c) => c.card.project_id === anchorId)?.card.band_rank ?? null;
+  const anchor = cards.find((c) => c.card.project_id === anchorId)?.card[key] ?? null;
   if (own === null || anchor === null) return null;
   if (placement.before_project_id !== null) return anchor > own ? anchor - 1 : anchor;
   return anchor < own ? anchor + 1 : anchor;
@@ -211,13 +217,19 @@ export function displayPlacementForRank(
  * (same `hub_id`). Sent as `{ hub_rank }`; null (anchor of another hub, or no
  * served hub rank) keeps the anchor placement.
  */
-export function hubRankForPlacement(cards: readonly DisplayCard[], draggedId: string, placement: BandRankAnchorPlacement): number | null {
+export function hubRankForPlacement(
+  cards: readonly DisplayCard[],
+  draggedId: string,
+  placement: BandRankAnchorPlacement,
+  /** P67 (ADR 0076): `hub_overall_rank` for the continuous number the user sees (copy only). */
+  key: 'hub_rank' | 'hub_overall_rank' = 'hub_rank',
+): number | null {
   const own = cards.find((c) => c.card.project_id === draggedId)?.card;
   const anchorId = placement.before_project_id ?? placement.after_project_id;
   const anchor = cards.find((c) => c.card.project_id === anchorId)?.card;
   if (!own || !anchor || own.hub_id !== anchor.hub_id) return null;
-  const from = own.hub_rank ?? null;
-  const at = anchor.hub_rank ?? null;
+  const from = own[key] ?? null;
+  const at = anchor[key] ?? null;
   if (from === null || at === null) return null;
   if (placement.before_project_id !== null) return at > from ? at - 1 : at;
   return at < from ? at + 1 : at;
@@ -226,16 +238,18 @@ export function hubRankForPlacement(cards: readonly DisplayCard[], draggedId: st
 /**
  * P60 (ADR 0068): where to SHOW a card moved to hub rank `toRank` while the move
  * is confirmed — next to the visible hub peer holding `toRank` now. Display only.
+ * P67 (ADR 0076): the board's ↑ / ↓ / typed number is `hub_overall_rank`.
  */
 export function displayPlacementForHubRank(
   cards: readonly DisplayCard[],
   draggedId: string,
   toRank: number,
+  key: 'hub_rank' | 'hub_overall_rank' = 'hub_rank',
 ): BandRankAnchorPlacement | null {
   const own = cards.find((c) => c.card.project_id === draggedId)?.card;
-  const from = own?.hub_rank ?? null;
+  const from = own?.[key] ?? null;
   if (!own || from === null || toRank === from) return null;
-  const anchor = cards.find((c) => c.card.project_id !== draggedId && c.card.hub_id === own.hub_id && c.card.hub_rank === toRank);
+  const anchor = cards.find((c) => c.card.project_id !== draggedId && c.card.hub_id === own.hub_id && c.card[key] === toRank);
   if (!anchor) return null;
   return toRank < from
     ? { before_project_id: anchor.card.project_id, after_project_id: null }

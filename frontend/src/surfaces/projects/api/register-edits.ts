@@ -97,6 +97,8 @@ export interface RegisterStep {
    *  now: applicable, not stored Done, project not frozen / closed. */
   excludable: boolean;
   is_current: boolean;
+  /** P69 (ADR 0078): a project-only step (`PS-<n>`). Served. */
+  is_project_step?: boolean;
 }
 
 /** Backend `RegisterStepsRead`. */
@@ -215,6 +217,8 @@ const ROW_ERROR_COPY: Record<string, string> = {
   INCONSISTENT_PROGRESS: 'The recorded weeks of the steps do not allow this current step.',
   // P59: priority in the batch (ADR 0067).
   PRIORITY_NOT_APPLICABLE: 'The project is Commercialized or Cancelled: a priority does not apply.',
+  // P69 (ADR 0078, R69-8): a hub change to the other workflow with project-only steps.
+  PROJECT_STEPS_PRESENT: API_ERROR_MESSAGES.PROJECT_STEPS_PRESENT ?? 'PROJECT_STEPS_PRESENT',
   // P66-T04b / P66-R01 (ADR 0075, R66-2): the leader team, worded as in the
   // project form (one source: `API_ERROR_MESSAGES`).
   ...Object.fromEntries(LEADER_TEAM_ERROR_CODES.map((c) => [c, API_ERROR_MESSAGES[c] ?? c])),

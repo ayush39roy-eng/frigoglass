@@ -22,7 +22,18 @@ vi.mock('@tanstack/react-virtual', () => ({
   }),
 }));
 
+/**
+ * P67 (ADR 0076): served continuous numbers. P1 has 32 ranked projects (all
+ * hubs; 10 of them R&D-Greece), so P2's overall numbers start at 33 and its
+ * R&D-Greece hub numbers at 11. Printed verbatim; the test supplies them.
+ */
+const OFFSET: Record<string, { all: number; hub: number; range: [number, number]; hubRange: [number, number] }> = {
+  P1: { all: 0, hub: 0, range: [1, 32], hubRange: [1, 10] },
+  P2: { all: 32, hub: 10, range: [33, 60], hubRange: [11, 14] },
+};
+
 function row(id: string, name: string, priority: ProjectFilterRow['priority'], bandRank: number | null): ProjectFilterRow {
+  const o = priority !== null && bandRank !== null ? OFFSET[priority] : undefined;
   return {
     ...P13_ROW_DEFAULTS,
     project_id: id,
@@ -37,6 +48,12 @@ function row(id: string, name: string, priority: ProjectFilterRow['priority'], b
     band_size: bandRank === null ? null : 12,
     hub_rank: bandRank,
     hub_band_size: bandRank === null ? null : 12,
+    overall_rank: o && bandRank !== null ? bandRank + o.all : null,
+    overall_rank_first: o ? o.range[0] : null,
+    overall_rank_last: o ? o.range[1] : null,
+    hub_overall_rank: o && bandRank !== null ? bandRank + o.hub : null,
+    hub_overall_rank_first: o ? o.hubRange[0] : null,
+    hub_overall_rank_last: o ? o.hubRange[1] : null,
   } as ProjectFilterRow;
 }
 
@@ -72,10 +89,11 @@ describe('P54 (ADR 0064 R2): register Rank column', () => {
     expect(nextRankSort('desc')).toBe('none');
   });
 
-  it('renders the band and rank, "—" when unranked, read-only without the right', () => {
+  it('renders the continuous hub number + overall marker, "—" when unranked, read-only without the right', () => {
     renderTable(host(), false);
     const cells = screen.getAllByTestId('rank-cell').map((c) => c.textContent);
-    expect(cells).toEqual(['R&D#11', 'R&D#33', 'R&D#11']);
+    // Alpha is P2's first: hub #11, overall 33 (P1's last is 32). Bravo / Delta are P1.
+    expect(cells).toEqual(['R&D#1133', 'R&D#33', 'R&D#11']);
     const charlie = screen.getAllByTestId('projects-row').find((r) => r.getAttribute('data-project-id') === 'c');
     expect(within(charlie as HTMLElement).queryByTestId('rank-cell')).toBeNull();
     expect(screen.queryByTestId('board-rank-input')).not.toBeInTheDocument();
@@ -96,18 +114,31 @@ describe('P54 (ADR 0064 R2): register Rank column', () => {
     expect(names()).toEqual(['a', 'b', 'c', 'd']);
   });
 
-  it('typing a position opens the shared preview with the board request ({ to_rank })', async () => {
+  it('P67 boundary + hover: P2\'s first shows 33 overall after P1\'s 32; the tooltip carries both ranges', () => {
+    renderTable(host(), false);
+    const alpha = screen.getAllByTestId('projects-row').find((r) => r.getAttribute('data-project-id') === 'a') as HTMLElement;
+    const value = within(alpha).getByTestId('rank-cell-value');
+    expect(value).toHaveTextContent('#11');
+    expect(value).toHaveAttribute(
+      'title',
+      '#11 in R&D-Greece · P2 · ranks 11–14\nGlobal: #33 in P2, all hubs · ranks 33–60',
+    );
+    expect(within(alpha).getByTestId('global-rank-marker')).toHaveTextContent('33');
+  });
+
+  it('typing a number opens the shared preview with { to_hub_overall_rank }; the range describes the input', async () => {
     const user = userEvent.setup();
     const api = host();
     renderTable(api);
-    const input = screen.getByRole('textbox', { name: /Position of Bravo in R&D-Greece · P1/ });
+    const input = screen.getByRole('textbox', { name: /Position of Alpha in R&D-Greece · P2/ });
+    expect(input).toHaveAccessibleDescription('P2 ranks in R&D-Greece are 11–14');
     await user.clear(input);
-    await user.type(input, '1{Enter}');
+    await user.type(input, '13{Enter}');
     expect(api.requestRankMove).toHaveBeenCalledTimes(1);
     expect(api.requestRankMove).toHaveBeenCalledWith(
-      { projectId: 'b', projectName: 'Bravo', priority: 'P1', status: 'In Development' },
-      { hub_rank: 1 },
-      expect.objectContaining({ position: 1, fromPosition: 3 }),
+      { projectId: 'a', projectName: 'Alpha', priority: 'P2', status: 'In Development' },
+      { to_hub_overall_rank: 13 },
+      expect.objectContaining({ position: 13, fromPosition: 11 }),
     );
   });
 

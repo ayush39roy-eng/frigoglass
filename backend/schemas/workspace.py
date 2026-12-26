@@ -123,6 +123,9 @@ class WorkspaceStage(BaseModel):
     #: `(actual_end_week or run end) − (run start + duration − 1)`, floored at
     #: 0. Null for a skipped step or when the run has no row for it.
     overrun_weeks: int | None
+    #: P69 (ADR 0078): a project-only step (`PS-<n>`) of this project;
+    #: `sequence_order` is then the project's row order.
+    is_project_step: bool = False
 
 
 class WorkspacePriorityScore(BaseModel):
