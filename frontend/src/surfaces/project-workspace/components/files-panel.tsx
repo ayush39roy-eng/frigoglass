@@ -12,7 +12,7 @@ import { saveBlob } from '@/lib/download';
 import { formatTimestamp } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
-import { FILE_CATEGORIES, type FileCategory, type FileRead } from '../api/types';
+import { FILE_CATEGORIES, type FileCategory, type FileRead, type WorkspaceStage } from '../api/types';
 import { downloadFile } from '../api/workspace-api';
 import { usePatchFile, useUploadFile } from '../hooks/use-workspace';
 import {
@@ -26,6 +26,7 @@ import {
   type FileGroup,
 } from '../lib/file-validation';
 import { personLabel } from '../lib/people';
+import { fileStepText } from '../lib/step-resources';
 
 /**
  * Files (P9 contract §7). Drag-and-drop or pick a file, give it a display name
@@ -42,7 +43,18 @@ function uploadError(err: unknown): string {
   return apiErrorMessage(err, 'The file could not be uploaded.');
 }
 
-export function FilesPanel({ projectId, files, canWrite }: { projectId: string; files: FileRead[]; canWrite: boolean }): React.JSX.Element {
+export function FilesPanel({
+  projectId,
+  files,
+  canWrite,
+  stages = [],
+}: {
+  projectId: string;
+  files: FileRead[];
+  canWrite: boolean;
+  /** P70: the live steps, to name each file's step. */
+  stages?: readonly Pick<WorkspaceStage, 'step_id' | 'name'>[];
+}): React.JSX.Element {
   const upload = useUploadFile(projectId);
   const [draft, setDraft] = React.useState<FileDraft>(EMPTY);
   const [showErrors, setShowErrors] = React.useState(false);
@@ -208,7 +220,7 @@ export function FilesPanel({ projectId, files, canWrite }: { projectId: string; 
         ) : (
           <ul className="divide-y divide-border rounded-lg border border-border" aria-label="Project files">
             {groups.map((g) => (
-              <FileRow key={g.display_name} projectId={projectId} group={g} canWrite={canWrite} />
+              <FileRow key={g.display_name} projectId={projectId} group={g} canWrite={canWrite} stepText={fileStepText(g.versions[0]?.step_id, stages)} />
             ))}
           </ul>
         )}
@@ -217,7 +229,17 @@ export function FilesPanel({ projectId, files, canWrite }: { projectId: string; 
   );
 }
 
-function FileRow({ projectId, group, canWrite }: { projectId: string; group: FileGroup; canWrite: boolean }): React.JSX.Element {
+function FileRow({
+  projectId,
+  group,
+  canWrite,
+  stepText,
+}: {
+  projectId: string;
+  group: FileGroup;
+  canWrite: boolean;
+  stepText: string | null;
+}): React.JSX.Element {
   const file = group.versions[0]!;
   const older = group.versions.slice(1);
   const patch = usePatchFile(projectId);
@@ -292,6 +314,11 @@ function FileRow({ projectId, group, canWrite }: { projectId: string; group: Fil
           </span>
           <Badge tone="outline">v{file.version}</Badge>
           <Badge tone="neutral">{file.category}</Badge>
+          {stepText ? (
+            <Badge tone="outline" className="max-w-full truncate" title={stepText} data-testid={`file-step-${file.id}`}>
+              {stepText}
+            </Badge>
+          ) : null}
           <span className="text-2xs text-text-muted" data-numeric="">
             {formatBytes(file.size_bytes)}
           </span>

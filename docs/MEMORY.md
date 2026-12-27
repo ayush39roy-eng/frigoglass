@@ -49799,3 +49799,233 @@ Scope: ADR 0076 (continuous rank), ADR 0077 (step helpers, multi-resource schedu
   - tell the owner that existing leader-team projects will jump the queue on the next recalc (OQ #130.3);
   - p76a is schema-only, so the never-overwrite-hosted-data rule holds;
   - `backend/.coverage` was already modified before this phase and should not be committed.
+
+## 2026-12-26 — P70-T01 (orchestrator): "Steps & resources" card and files/links per step
+
+- **Owner request (2026-12-26):** on the live demo, as Admin on a project page, the owner could not find step helpers (N days / N weeks, schedules first), add/edit a step for a project, or files/links per step. P67–P69 (ec1fead) are live, but helpers are only in the Edit form, the project-steps card is at the bottom of the left column under the scoring table, the Multi-resource badge is unexplained, and per-step attachments never existed.
+- **Docs written:** ADR 0079 (`docs/ADR/0079-steps-and-resources-card-and-step-attachments.md`); DOMAIN_RULES "Steps & resources card and step attachments" R70-1…R70-10 + I75; OQ #133 (non-blocking: removed-step attachments kept in a group; who removes a link; object storage on the demo); plan P70-T01…T05.
+- **Key decisions:**
+  - The card sits above the Ask the agent panel too (not only above the two columns), so it is the first thing under the header. The Ask the agent panel is not touched (no-LLM policy; owner will remove it later).
+  - The card is built from the workspace read so Engineer / Executive Viewer see it read-only; `/steps` only with Registration READ (keeps P67-69-R03).
+  - Helper edits per step reuse `PATCH /projects/{id}` `step_helpers` (whole list + base); no new helper endpoint.
+  - Files: nullable `project_files.step_id`, no FK (a removed PS id or an other-workflow id must stay storable). Links: new table `project_step_links`, soft remove only.
+  - Removing a PS step writes nothing to attachments; they show under "From removed or earlier steps" (no silent orphan, no deletion). Files are never deleted today and that stays.
+  - Link audit never stores the full URL (host + title length only).
+  - No scheduling change; I75 makes attachment writes engine-neutral and non-stale.
+- **Deviation from process:** this orchestrator session has no subagent-spawning tool, so P70-T02 (backend-builder), P70-T03 (frontend-builder) and the P70-T04 gate could not be delegated from here. Per the Delegation Rule the orchestrator writes no application code, so the briefs were handed back to the coordinating session to dispatch. No application code was written in this session; nothing committed.
+- **Before deploy:** the migration is additive and schema-only (never-overwrite-hosted-data rule holds). File upload on the Render demo needs object storage configured there; check before promising file attach live.
+
+## 2026-12-27 — P70-T03 (frontend-builder): "Steps & resources" card, files and links per step
+
+- **Task:** P70-T03 (ADR 0079, DOMAIN_RULES R70-1 … R70-9, I75). Read first: DOMAIN_RULES "Steps & resources card and step attachments", MEMORY "2026-12-26 — P70-T01", ADR 0079. Built against the P70-T02 contract, which was written in parallel; I checked it against `backend/schemas/workspace.py` / `gantt.py` and the contract-test diff while I worked. Nothing in `backend/` was touched. Nothing committed or pushed, and nothing is staged (the `git mv` renames were unstaged).
+- **Placement (R70-1):** `StepsResourcesCard` (`frontend/src/surfaces/project-workspace/components/steps-resources-card.tsx`) is mounted in `ProjectWorkspacePage.tsx` directly after `ReadOnlyNotice` and before `AskAgentPanel`, full width. The old `ProjectStepsSection` mount at the bottom of the left column is gone, and the component was removed. `project-steps-section.tsx` became `project-step-actions.tsx` (`ProjectStepNotice` + `RemoveStepDialog`). Its hook moved to `hooks/use-project-step-actions.ts` (`useProjectStepActions`).
+- **Rows (R70-2):** built from the workspace read. Rows are `stages` sorted by `sequence_order`, with helpers from `project.step_helpers`, files from `files[].step_id` and links from `step_links`. Each row shows the full step id, the kind badge, the name, "This project only", "Skipped", plan weeks, helpers as "Name · N wk" / "Name · N days", the step's files (newest version, Download, Move) and its links. Project-level files (no `step_id`) stay in the Files panel only. Attachments whose `step_id` is not a live stage are listed last under "From removed or earlier steps" with "was <id>" (R70-9). Files there can be moved, or detached via "No step (project level)", and links removed.
+- **Gating:** helper and step actions need `project_workspace.write && project_registration.write`. Attach file, Add link, Move file and Remove link need `project_workspace.write`. Per-project Editor/Admin grants are not known to the browser; the server re-checks. `/steps` is read only with Registration READ (`useProjectSteps(id, reg.read)`), so Engineer / Executive Viewer get the card read-only with no `/steps` or `/chambers` call and no alert (P67-69-R03 kept). The "Add step to this project" button and the PS Edit/Remove buttons wait for the `/steps` read, because the dialogs need `ProjectStepRead`.
+- **Helpers (R70-3):** `step-helpers-dialog.tsx` reuses `StepHelpersField` with only the one step offered. It sends `PATCH /projects/{id}` through `sendEditWithBase` with the FULL `step_helpers` (the other steps' helpers as served, canonical order) and `base.step_helpers` = the served list (`withServedEditFields`). It uses the same 409 dialog (`useEditConflict(useProjectConflictFormat())`). HELPER_* 422s land on the field with the existing copy. The PATCH only marks the plan stale (no recalc unless priority), so the status line says the helpers apply after the next Recalculate.
+- **Steps (R70-4):** the existing `ProjectStepDialog` handles add/edit. The remove confirmation now states the attachment count: "1 file and 2 links on this step move to "From removed or earlier steps" on this page. Nothing is deleted."
+- **Explanation (R70-5):** the card shows "Projects with a helper or 2+ leaders are scheduled first, with the VIP group, after the next Recalculate." `MultiResourceBadge` gained an optional `description`. The Workspace header passes that sentence, so it becomes the badge title, appended after the not-counting text when the project does not count toward the year. Other surfaces keep "Scheduled first, like VIP". "Recalculate needed" shows when (helpers > 0 or leaders ≥ 2) and the served `multi_resource === false`.
+- **Attachments (R70-6/7):** `step-attachment-dialogs.tsx` holds four dialogs:
+  - `AttachFileDialog`: upload with the `step_id` form field.
+  - `AddLinkDialog`: `POST /projects/{id}/step-links {step_id, url, title?}`. An empty title is left out; the browser checks only blank and the length limits.
+  - `MoveFileDialog`: file PATCH `{step_id, base:{step_id}}` via `sendEditWithBase`.
+  - `RemoveLinkDialog`: DELETE.
+  Links render as text in `<a target="_blank" rel="noopener noreferrer">`. As a second guard, `safeLinkHref` gives an `href` only for parseable http(s) URLs with a host and no userinfo; anything else renders as plain text with no anchor. There is no `dangerouslySetInnerHTML`. The Files panel shows each file's step ("Step PDD-B Feasibility Study", or "Step PS-3 (no longer on this project)").
+- **Copy:** `BAD_URL`, `LINK_LIMIT` and `STEP_NOT_IN_PROJECT` were added to `API_ERROR_MESSAGES`. `PROJECT_STEP_HAS_HELPERS` now points to "Edit helpers on its row in Steps & resources" instead of the Edit form.
+- **TS mirrors (to the T02 contract):**
+  - `FileRead.step_id: string | null` (required, as the backend requires it).
+  - `WorkspaceResponse.step_links: StepLinkRead[]` (required).
+  - New `StepLinkRead` and `StepLinkCreateRequest` (`title?`).
+  - `FileUploadInput.step_id?` and `FilePatchRequest.step_id?: string | null`.
+  - `GanttStepRow.file_count?` / `link_count?`: the backend served these instead of a single `attachment_count`. `attachmentsPhrase` adds "N files, M links" to the step bar hover text when either is above 0.
+  - **Backend follow-up needed:** `backend/tests/test_openapi_frontend_contract.py` still lists `("GanttStepRow","file_count")` / `("GanttStepRow","link_count")` in `_PENDING_FRONTEND_FIELDS`. They are mirrored now, so `test_pending_frontend_fields_are_still_pending` will fail until the backend-builder removes those two entries.
+- **Tests:**
+  - New `steps-resources-card.p70.test.tsx` (42): rows, the removed group, the R70-5 sentence and the recalc-needed cases, link safety (`javascript:`, `data:`, `vbscript:`, `file:`, userinfo, non-URL, markup in the title), gating (Super Admin; Workspace WRITE without Registration WRITE; Engineer and Executive Viewer with no `/steps`, no alert and axe clean), the helper dialog (full list + base, removal, incomplete, 4 HELPER codes, 409 Keep mine), attach file with `step_id`, STEP_NOT_IN_PROJECT, add link with and without a title, BAD_URL / LINK_LIMIT / STEP_NOT_IN_PROJECT, remove link, move / detach a file with base, the Files panel step text, the remove-step attachment note, and page placement (card before Ask the agent and Details; old section gone). Axe runs at every impact on the card and every dialog: 0 violations.
+  - The P69 section tests and the P67-69 gate tests were ported to the card (`steps-resources-card.p69.test.tsx`, `steps-resources-card.p67-69-gate.test.tsx`). The R03 tests now assert the card is SHOWN read-only, still with no `/steps` GET and no alert.
+  - New `gantt/lib/step-row-text.p70.test.ts` (2).
+  - `details-panel.p68.test.tsx`: the header badge title assertions were updated to the R70-5 sentence.
+- **Verify:**
+  - `npx tsc -b`: clean. eslint on the changed trees: 0 errors, 0 warnings.
+  - Full vitest: 340 files, **2880 passed, 1 failed**. The failure is the known `app.test` "navigates to the Project Execution Timeline".
+  - An earlier run under heavy machine load (concurrent tsc and backend pytest) produced timeouts only, then passed when re-run on its own.
+  - `npm run build`: bundle budget PASS, 207.0 KB gzip initial (400 KB budget).
+- **Plan:** P70-T03 set to DONE.
+
+## 2026-12-26 — P70-T02 (backend-builder): files and links per step, server side
+
+- **Task:** IMPLEMENTATION_PLAN P70-T02 (ADR 0079; DOMAIN_RULES R70-6 … R70-10, I75). Read first: DOMAIN_RULES "Steps & resources card and step attachments", MEMORY "P70-T01", ADR 0079. Nothing under `backend/scheduling/` or `frontend/` was edited. Nothing committed or pushed. No hosted data touched.
+- **Migration `p77a_step_attachments`** (after `p76a_helpers_project_steps`), schema-only and additive:
+  - `project_files.step_id` VARCHAR(10) NULL, no FK (R70-9), index `ix_project_files_project_id_step_id`.
+  - Table `project_step_links` (id, project_id FK, step_id VARCHAR(10), url VARCHAR(2048), title VARCHAR(200), created_by_user_id FK, created_at, removed_at, removed_by_user_id FK). CHECKs: url 1..2048, title 1..200, `removed_at` and `removed_by_user_id` set together. Index `ix_project_step_links_project_id_step_id`.
+  - The downgrade raises (nothing changed) while any link row exists ("step links exist") or any file has a step_id ("files are attached to steps").
+  - `test_migrations.EXPECTED_TABLE_COUNT` is now 47. Three P69 migration tests that ran `upgrade head` and expected `p76a` now upgrade to `p76a_helpers_project_steps` explicitly.
+- **Model:** `ProjectFile.step_id`, new `models.workspace.ProjectStepLink` (exported from `models`).
+- **API** (`api/routers/workspace.py`; helpers in the new `services/step_attachments.py`):
+  - `POST /projects/{id}/files` takes the optional form field `step_id` (pattern `^((PDD|OEM)-[A-Z]|PS-[1-9][0-9]{0,6})$`; off-pattern gives a plain 422). The step must be live for the project (its workflow's steps plus its live PS steps, `project_templates_filter`), else 422 `STEP_NOT_IN_PROJECT`. The check runs before anything goes to MinIO.
+  - `PATCH /projects/{id}/files/{file_id}`: `FileUpdateRequest.step_id` (a string attaches, `null` detaches). It is base-checked like the other fields (ADR 0059, `path_changed("step_id")`). **Choice:** re-sending the stored value unchanged is not checked against the live set, so a file kept under a removed PS step can still be renamed or recategorised (R70-9).
+  - `FileRead.step_id: str | null` (required). `_file_state` (the `project_file.upload` / `.update` audit) carries `step_id`.
+  - `POST /projects/{id}/step-links` → 201 `StepLinkRead`, needs Workspace WRITE in hub scope or an Editor grant (`authorize_project_action`, as upload). Request `StepLinkCreateRequest {step_id, url, title?}`, `extra="forbid"`, strict. Checks:
+    - URL (422 `BAD_URL`): trimmed; 1..2048; scheme http/https only (any case); a host; no whitespace, C0/C1 controls, DEL, bidi/zero-width characters or backslash; no userinfo (any `@` in the netloc); a valid port.
+    - Title: trimmed, ≤200, no control characters (plain 422); blank or missing becomes the host.
+    - The project row is locked `FOR UPDATE`, then 50 live links per (project, step) → 422 `LINK_LIMIT`.
+  - `DELETE /projects/{id}/step-links/{link_id}` → 204, needs Workspace WRITE in hub scope or an Admin grant. Soft remove (`removed_at`, `removed_by_user_id`). 404 when the link is unknown, belongs to another project, is already removed, or the project is out of scope. Classified in `test_p46_super_admin_only.test_no_unguarded_delete_route_exists` as not a D1 destructive action.
+  - `WorkspaceRead.step_links: [StepLinkRead {id, step_id, url, title, created_by_name, created_at}]`, live links only, ordered by step_id, created_at, id. `created_by_name` follows the same rule as `uploaded_by_name`.
+  - Audit `project_step_link.add` (before null, after `{project_id, step_id, host, title_length}`) and `.remove` (the same keys plus `removed: false/true`). Never the URL. Activity lines: "Link added to PDD-C (host)", "Link removed from …", and for files "… attached to PDD-E" / "… moved to the project level".
+  - I75: no attachment path calls `mark_projects_stale` or touches engine input.
+- **Gantt (ADR 0079 §10, done, not a follow-up):** `GanttStepRow.file_count` / `link_count` (int, default 0). They come from one grouped `UNION ALL` query per Gantt read (`attachment_counts`), counting file versions with that step plus live links. Unplaced rows are counted too. **Deviation from the brief:** the brief named a single `attachment_count`. Two counts were served because the ADR text is "N files, M links". The frontend (P70-T03) consumes `file_count` / `link_count`.
+- **Contract (`tests/test_openapi_frontend_contract.py`):** new exact rows `StepLinkRead` and `StepLinkCreateRequest`. `StepLinkRead` was added to the §7 nullability list. New `test_step_attachment_shapes_p70` pins the backend shapes. The temporary `_PENDING_FRONTEND_FIELDS` entries for the Gantt counts were removed once P70-T03 mirrored them (coordinator's request). Contract test: **291 passed** against the P70-T03 frontend.
+- **Tests:** new `backend/tests/test_p70_step_attachments.py` (**71 tests**). It covers:
+  - URL accept/refuse, about 40 cases: javascript: (also mixed case and `//…%0a`), data:, vbscript:, file:, ftp:, mailto:, no scheme, user:pass@, user@, `a@b`, spaces, NUL, tab, newline, DEL, U+202E, U+200B, no host, `http:host`, backslashes, a bad port, broken IPv6, 2049 characters; exactly 2048 is accepted.
+  - The API rules: BAD_URL writes nothing and no audit; the strict model; STEP_NOT_IN_PROJECT (OEM step on a PDD project, PDD-Z, PS-999, another project's PS step, a removed PS step); a live PS step for both link and file.
+  - Removing a PS step leaves its attachments (R70-9); a file can then be moved.
+  - LINK_LIMIT: the 50th is accepted and the 51st refused; removed links, other steps and other projects do not count.
+  - Soft remove and the 404s; cross-hub planner 404 on POST, DELETE and file PATCH; Executive Viewer and Auditor 403/404 but they read the links; grant levels viewer/editor/admin across add, upload, move and remove.
+  - Upload/PATCH attach, detach and refuse, with nothing put to the fake MinIO on a refusal; file audit `step_id` states; ADR 0059 409 on a stale `base.step_id`.
+  - Audit content contains no URL or token; the Gantt counts.
+  - I75: `build_schedule_input_from_db` repr identical before and after a link add, a file upload and a link remove, and `schedule_stale` stays false.
+  - p77a: up/down/up on a container with a pre-existing file (row md5 identical) and both downgrade guards.
+  - Two assertions were made order-free: audit rows written in one test transaction share `occurred_at`. This was flaky in the full run only.
+- **Runs:**
+  - `pytest -c pytest-scheduling.ini`: **1159 passed** (95.85%). Goldens and `backend/scheduling/` have no diff.
+  - Full backend (serial): **4649 passed, 5 failed** before the last fixes:
+    - 2 contract rows were red only because the frontend was then still mid-edit; green now.
+    - The p46 DELETE classification is now fixed.
+    - The p70 audit ordering flake is now fixed.
+    - The known pre-existing `test_p20_fte_followups::test_gantt_step_row_contract` (stale field list) is unchanged and still fails.
+    - Total coverage 96.85%.
+  - After the fixes, the affected files (contract, p46, p70, p20, workspace files/api, p12-r01 grant scope): 541 passed, 1 failed (the same known p20 test).
+  - ruff check and format are clean on the touched files (one pre-existing E501 in the contract test). mypy is clean on the touched modules.
+  - All coverage went to the scratchpad (`COVERAGE_FILE`) or `--no-cov`. The tracked `backend/.coverage` was already modified (mtime before this task) and was not written by it.
+- **Follow-ups:** the Gantt xlsx export has no attachment columns (not asked). `test_p20_fte_followups::test_gantt_step_row_contract` is still stale (pre-existing).
+
+## [2026-12-27] P70 gate — security-auditor: PASS
+
+- **Scope:** P70-T04 security leg (OWASP ASVS L2). ADR 0079, DOMAIN_RULES R70-1…R70-10 + I75. Reviewed `backend/api/routers/workspace.py` (upload/PATCH `step_id`, `POST/DELETE /projects/{id}/step-links`), `backend/services/step_attachments.py`, `backend/services/workspace.py` (read + activity summaries), `backend/schemas/workspace.py`, `backend/models/workspace.py`, `backend/api/routers/gantt.py`, `backend/alembic/versions/p77a_step_attachments.py`; frontend `steps-resources-card.tsx`, `step-attachment-dialogs.tsx`, `step-helpers-dialog.tsx`, `lib/step-resources.ts`, `files-panel.tsx`. No code changed by this review; nothing committed.
+- **Verified by running:** `pytest tests/test_p70_step_attachments.py tests/test_p46_super_admin_only.py` 103 passed (includes cross-hub 404 on POST/DELETE/file PATCH, cross-project link-id 404 via another project's path, viewer/editor/admin grant levels, Executive Viewer/Auditor refused but can read, BAD_URL writes nothing and no audit, no MinIO put on STEP_NOT_IN_PROJECT, audit has no URL/token, p77a up/down/up + both downgrade guards). Vitest `steps-resources-card.p70.test.tsx` 42 passed. Direct probe of `validate_link_url` with 32 extra hostile inputs (scratchpad, not committed).
+- **Checks that hold:** scheme allow-list http/https after trim (javascript:/data:/vbscript:/mixed case/tab-split refused); userinfo refused (any `@` in netloc, `%40`, `%2F@`); `#@`/`?@` correctly parsed as host = left side (urlsplit and WHATWG agree); backslash, C0/C1, DEL, whitespace, U+200B–200F, U+202A–202E, U+2060–206F, U+FEFF, U+2028/9 refused; bad port refused. Frontend `safeLinkHref` re-checks protocol/host/userinfo with the WHATWG parser and falls back to plain text; anchor is `target="_blank" rel="noopener noreferrer"`; title, host, file names and activity lines render as React text; no `dangerouslySetInnerHTML` in the surface (comments only). Authz reuses `_project_or_404` (hub scope) + `authorize_project_action` (editor for add/upload, admin for remove/move); `_file_or_404` and the link lookup are bound to `project.id`. `step_id` is pattern-checked by FastAPI and live-checked after authz and before `_read_capped`/MinIO. LINK_LIMIT: project row `FOR UPDATE` before the count, default READ COMMITTED, so concurrent adds serialise. Audit: `{project_id, step_id, host, title_length}` only; AuditLogEntry path unchanged (existing immutability triggers). No financial fields or PII touched or logged; `created_by_name` follows the OQ#8 `_name_if_self` rule. Migration additive, schema-only, constant SQL, downgrade raises while links or step-attached files exist. Gantt counts use the already scoped `project_ids`. No dependency changes (no new pip/npm audit surface). CSRF: Bearer-token API, unchanged posture.
+
+| # | Severity | ASVS | Finding | Recommendation |
+|---|---|---|---|---|
+| 1 | Low | V5.1.3 / V5.3 | URL validator blocks the listed bidi/zero-width ranges but not every invisible Unicode format char: U+00AD soft hyphen, U+180E, U+034F, U+115F are accepted (probe). Browsers' IDNA mapping usually drops them so the destination matches what is shown, but the stored/audited `host` differs from the navigated host. | Refuse any char with `unicodedata.category` in Cc/Cf/Zs/Zl/Zp, or IDNA-encode the host and store/audit the ASCII form. Follow-up, not blocking. |
+| 2 | Low | V5.3 (spoofing) | IDN homograph hosts accepted (`https://аpple.com` with Cyrillic а); the default title is the Unicode host. Mitigated: the card shows `new URL().host` (punycode `xn--pple-43d.com`) next to the title. | Default the title to the punycode host, or show a "non-ASCII host" hint. |
+| 3 | Low | V5.3 (spoofing) | Link title rejects C0/C1 controls but accepts bidi overrides (U+202A–202E, U+2066–2069) and zero-width chars, so link text can be visually reordered. React escapes it (no XSS). | Apply the same `_has_forbidden_char` set to titles. |
+| 4 | Low | V11.1.4 | No rate limit on link add/remove; soft remove means add/remove churn grows `project_step_links` without bound for an authorised writer (live cap 50 per step only). | Optional per-user token bucket (`TokenBucketLimiter` exists) or a cap on total rows per project. |
+| 5 | Info | V5.3.3 | Quotes / `<script>` in URL path are accepted and stored verbatim; safe because React sets `href` as an attribute value and the browser percent-encodes. | None. |
+| 6 | Info | V1.11 | No concurrency test for LINK_LIMIT; correctness rests on the project-row lock (reviewed, sound). | Optional `asyncio.gather` test. |
+
+- **Verdict:** no Critical, High or Medium findings. **PASS** for P70 (security). Findings 1–4 are logged follow-ups and do not block.
+
+## [2026-12-27] P70 gate — workflow-auditor: FAIL
+
+- **Scope:** P70-T04 workflow gate. ADR 0079, DOMAIN_RULES R70-1…R70-10 and I75, and the P70-T01/T02/T03 entries. The tree is uncommitted on ec1fead. I wrote no feature code and committed nothing. Coverage went to the scratchpad. I added a temporary test file to re-derive I75 and deleted it after the run.
+- **PASS: I75 (re-derived, not taken from the builder's test).** I built my own world: a link add, an upload with `step_id`, a file PATCH move (PDD-C→PDD-E), a PATCH detach (`null`) and a link remove. Before and after that sequence, (a) `build_schedule_input_from_db` reprs are identical, (b) the `run_greedy_sgs` outputs are byte-identical (pickle and repr), and (c) `schedule_stale` stays false on all three projects. The builder's test left out move and detach, and it compared input only; my run covers both and compares the computed schedule. The new router code and `services/step_attachments.py` have no `mark_projects_stale` and no engine-input write.
+- **PASS: goldens and engine.** `git diff ec1fead -- backend/scheduling` is empty. `tests/scheduling/test_golden_files.py` and `test_p9_golden.py` are unmodified. `pytest -c pytest-scheduling.ini`: 1159 passed.
+- **PASS: STEP_NOT_IN_PROJECT live set.** `live_step_ids` uses the same predicate as the workspace `stages` query (`workflow_id == project.workflow_id AND project_templates_filter(project.id)`). That is the global steps of the project's current workflow plus its PS-n steps with `removed_at IS NULL`. So the server's write set and the card's "live" grouping (built from `stages`) are the same set. A hub or workflow change and an R69-9 removal are both honoured. Re-sending an unchanged stored `step_id` skips the check, which is allowed by R70-9.
+- **PASS: helper edit (R70-3).** `step-helpers-dialog.tsx` calls `updateProject` (the P68 `PATCH /projects/{id}`) through `sendEditWithBase`. The body is the full canonical `step_helpers` (this step's drafts plus the other steps as served), and `base.step_helpers` is the served list. It is offered on design steps only, behind `workspace.write && registration.write`. The backend project router is unchanged, so the R68-2/R68-3 codes, audit and stale-marking are unchanged. The copy "apply after the next Recalculate" is accurate: the PATCH marks the project stale and does not solve unless priority changes (ADR 0006).
+- **PASS (with a note): R70-5 copy.** The card and badge sentence is verbatim and matches key 2 as ruled in P68-T02 (`is_vip OR multi_resource OR keep_first`, the VIP group). `multi_resource` is served from the active run's outcome, else from live input, so "after the next Recalculate" is right. *Non-blocking:* the "Recalculate needed" condition follows R70-5 literally (helpers or 2+ leaders, and served false). Under R68-8/R68-12, a project whose only helpers sit on Done, excluded or 0-effort steps is not multi-resource even after a recalc, so for that project the line is misleading. Recommend narrowing the rule, for example by serving a live flag. No change is required for this gate.
+- **FAIL: P70-R01, the Gantt `file_count` disagrees with the workspace data.** `services/step_attachments.attachment_counts` counts every `project_files` row (version) with a given `step_id`. The workspace card, the remove-step confirmation (`removeStepAttachmentNote`) and the Files panel count a file as one display-name group, placed at the step of its **newest** version (`lib/step-resources.ts attachmentsByStep`). The same data gives different numbers on different surfaces:
+  1. One file uploaded twice to PDD-C (v1 and v2): the card says 1 file, the Gantt says "2 files". `test_p70_step_attachments.test_gantt_counts` asserts `(2, 2)` for exactly this case, so the test pins the divergence.
+  2. A file moved PDD-C→PDD-E with Move: the move PATCHes only the newest version, so older versions keep PDD-C. The card shows it under PDD-E only, but the Gantt counts it on both PDD-C and PDD-E.
+  3. A new version uploaded from the Files panel (no `step_id`): the card drops the group from the step, but the Gantt still counts the older versions there.
+  - *Required fix (backend-builder):* make `attachment_counts` count display-name groups whose newest version (max `version` per project and `display_name`) carries the step. Links are already right (live only). Update `test_gantt_counts` to expect `(1, 2)` for the v1+v2 case, and add the move and new-version-without-step cases. The alternative, counting versions, would need an ADR 0079 amendment and the same rule in the card, which ADR 0079 §10 ("N files") does not support.
+- **Other checks:** frontend P70 vitest (card p70 plus Gantt step-row text): 44 passed. Backend `test_p70_step_attachments.py`: 71 passed.
+- **Verdict: FAIL.** P70-R01 blocks the P70 gate. A re-check needs only the counting change and its tests. Nothing else in my scope needs to change.
+
+## 2026-12-27 — P70-R01 (backend-builder): Gantt file count matches the card
+
+- **Task:** P70-R01, remediation for the workflow-auditor FAIL ("## [2026-12-27] P70 gate — workflow-auditor: FAIL"). Read first: DOMAIN_RULES R70 section and I75, ADR 0079 §10, MEMORY P70-T02/T03 and the gate entries. Nothing under `backend/scheduling/` or `frontend/` was touched. Nothing committed. Coverage went to the scratchpad (runs used `--no-cov`); `backend/.coverage` was not written by this task.
+- **Frontend rule checked:** `step-resources.ts attachmentsByStep` uses `groupFiles` (`file-validation.ts`): it groups by the exact `display_name` string (case-sensitive, no trim), sorts versions by `version` descending, and places the group at `versions[0].step_id`. A null step means the file is not on the card.
+- **Fix:** `services/step_attachments.attachment_counts` now ranks `project_files` with `row_number() OVER (PARTITION BY project_id, display_name ORDER BY version DESC)` and keeps only `rn = 1` rows with a non-null `step_id`. That subquery is UNION ALLed with the live links, which are unchanged. It is still one grouped query per Gantt read and stays parameterized. This matches the card exactly. The v1+v2 case counts 1. A moved file counts only at its new step. A newer version with no step takes the file off its old step.
+- **Tests (`tests/test_p70_step_attachments.py`):** `test_gantt_counts` now expects `(1, 2)` on PDD-C. New tests: `test_gantt_counts_moved_file_counts_at_newest_step_only` (PDD-C 0, PDD-E 1) and `test_gantt_counts_stepless_newest_version_counts_nowhere` (old step 0, `attachment_counts` empty).
+- **Verify:** p70 tests, p70 gate-qa, the contract test and the gantt suites (p33_t12, p62_r02): 378 passed. Wider Gantt-touching set (hub_scope, p12 board VIP, p40 step pins, p66 leader team, p63 passed steps, GDPR withholding): 142 passed. ruff check/format clean. mypy shows no errors in `step_attachments.py`. I75 is unaffected: this is a read-only count and reads no engine input.
+- **Plan:** P70-R01 added at the top of P70 and set to DONE. The P70-T04 gate still needs the workflow-auditor re-check.
+
+## [2026-12-27] P70-R01 re-check — workflow-auditor: PASS
+
+- **Scope:** I re-checked P70-R01 (Gantt `file_count` vs the workspace data) against the fix in the entry "2026-12-27 — P70-R01 (backend-builder)". I wrote no feature code and committed nothing. Coverage went to the scratchpad.
+- **Semantics match the card.** `attachment_counts` now takes `row_number() OVER (PARTITION BY project_id, display_name ORDER BY version DESC)`. It keeps `rn = 1` with a non-null `step_id` and unions in the live links.
+  - **Card:** `groupFiles` keys on the exact `display_name` and sorts versions descending. `attachmentsByStep` then places the group at `versions[0].step_id` and drops groups whose newest version has no step.
+  - **Same rule on both sides:** both partition on the exact name. The Postgres comparison is case-sensitive, like the JS `Map`, and upload's version numbering also uses exact equality. The newest version decides the step on both sides.
+  - **No ties:** `uq_project_files_name_version (project_id, display_name, version)` makes `rn = 1` unique.
+  - **Links:** unchanged and correct (live only).
+- **All three divergence cases are now covered by tests:**
+  - v1+v2 counts as 1 file: `test_gantt_counts` expects `(1, 2)`.
+  - A moved newest version counts only at the new step: `test_gantt_counts_moved_file_counts_at_newest_step_only`.
+  - A step-less newest version counts nowhere: `test_gantt_counts_stepless_newest_version_counts_nowhere`.
+- **Runs:**
+  - `test_p70_step_attachments.py`: 73 passed.
+  - `git diff ec1fead -- backend/scheduling` is still empty, and the count is read-only, so engine input is unaffected.
+- **Verdict:** P70-R01 is closed. My P70 workflow gate is now **PASS**. The R70-5 "Recalculate needed" note from my FAIL entry stays non-blocking.
+
+## [2026-12-27] P70 gate — qa-inspector: PASS
+
+- **Scope:** P70-T04 qa leg. ADR 0079, DOMAIN_RULES R70-1…R70-10 + I75, MEMORY P70-T01/T02/T03, the security PASS, the workflow FAIL, P70-R01 and the workflow re-check PASS. The tree is uncommitted on ec1fead and includes P70-R01. I wrote no feature code and committed nothing. All coverage went to the scratchpad (`COVERAGE_FILE`). The tracked `backend/.coverage` still has its Dec 26 22:22 mtime, so this gate did not write it.
+- **Tree stability:**
+  - My first full backend run is **discarded**. P70-R01 edited `services/step_attachments.py` and `test_p70_step_attachments.py` (00:27–00:28) while it ran, so I killed it.
+  - Run 2 started after R01 landed. Afterwards, the only file newer than its marker was my own `test_p70_gate_qa.py`.
+- **Backend full, run 2** (`pytest tests --ignore=tests/scheduling`, testcontainers PG 17): **3484 passed, 11 failed, 7 errors** in 22m44s. 17 of the 18 were load artefacts: alembic `upgrade head` connection `TimeoutError`, and container/DB timeouts in workspace_files, workspace_recalc_worker, the audit-coalescing tests, p36, p53 and seed_reset. Re-run in isolation, **17 of 18 passed**. That includes `test_workspace_files` against real MinIO (upload/version/download, rename, RBAC). The one left is the known `test_p20_fte_followups::test_gantt_step_row_contract`.
+- **Backend coverage 96.63%** (24979 statements, 841 missed; gate 70%). P70 files:
+  - 100%: `models/workspace`, `schemas/workspace`, `schemas/gantt`.
+  - 99%: `services/step_attachments` (line 75), `api/routers/gantt`.
+  - 95%: `services/workspace`. Lines 660–667, the file-update activity summaries, were uncovered; gap test added (below).
+  - 90%: `api/routers/workspace`. The misses are pre-existing comment and stage paths.
+- **Scheduling** (`pytest -c pytest-scheduling.ini`): **1159 passed, 95.85%** (gate 85%). `git diff HEAD -- backend/scheduling backend/tests/scheduling` is empty, so the goldens (`test_golden_files.py`, `test_p9_golden.py`) are unchanged and green. R01 touched no scheduling code.
+- **Contract:** `test_openapi_frontend_contract.py` **291 passed** on the final tree, in the same run as the P70 test files: 369 passed in total. That covers the exact rows `StepLinkRead` / `StepLinkCreateRequest`, `FileRead.step_id`, `WorkspaceRead.step_links` and the `GanttStepRow.file_count` / `link_count` mirrors.
+- **Migration p77a:**
+  - `alembic heads` gives a single head, `p77a_step_attachments` (down_revision p76a).
+  - The upgrade is DDL only: one nullable column, one table, two indexes and three CHECKs. It has no INSERT, UPDATE or DELETE.
+  - `test_p77a_up_down_up_and_downgrade_guard` passed in run 2: up/down/up on a container with a pre-existing file (row md5 identical) and both downgrade guards (links exist; a file has a step_id).
+  - `test_migrations` passed (EXPECTED_TABLE_COUNT 47).
+- **Frontend:**
+  - Full vitest: **341 files, 2882 passed, 1 failed**. The failure is the known `app.test` "navigates to the Project Execution Timeline".
+  - `tsc -b` clean. `eslint .`: 0 errors, 21 warnings, all pre-existing react-hooks/incompatible-library.
+  - `npm run build`: **bundle budget PASS, 207.0 KB gzip initial** (400 KB budget, 51.8% used).
+  - Coverage on the P70 files (477 tests): `step-resources.ts` 100% lines, `steps-resources-card.tsx` 89.3, `use-project-step-actions.ts` 92.9, `step-attachment-dialogs.tsx` 83.0, `step-helpers-dialog.tsx` 82.4, `project-step-actions.tsx` 84.2, `step-row-text.ts` 76.9. All files together: 78.8% lines. `files-panel.tsx` is 38% in this subset only; its page tests were excluded from this scoped run.
+  - A scoped coverage run in parallel with backend pytest timed out 3 `ProjectWorkspacePage.edit-conflict` tests (10 s). They are green in the full vitest run, so this was load.
+- **Axe:**
+  - The card alone, at every impact (`color-contrast` / `region` off): 0 violations. This covers editor, read-only Engineer and Executive Viewer, and every dialog (builder tests, re-run green).
+  - Page-level run (my test): 0 violations with `heading-order` off. With it on there is **1 moderate `heading-order`**: `#steps-resources-title` is an `<h3>` (shared `CardTitle`) directly under the header `<h1>`. **Pre-existing and not a P70 defect:** every panel on the page (Ask the agent, Details, Progress, Files) uses `CardTitle` `<h3>` under the `<h1>`. Before P70 the Ask the agent `<h3>` raised the same finding; the card is now just the first in line. Logged follow-up: give the page's panel titles `<h2>` (or an `as` prop on `CardTitle`).
+- **R70 rule → test map (all present):**
+  - **R70-1:** p70 placement test; my page test.
+  - **R70-2:** rows test; Engineer / Executive Viewer card tests (p70 and p67-69-gate); my page test.
+  - **R70-3:** helper dialog: full list + base, removal, incomplete, 4 HELPER codes, 409.
+  - **R70-4:** `steps-resources-card.p69` (add/edit/remove); Super Admin gating.
+  - **R70-5:** sentence verbatim and recalc-needed cases; badge title (`details-panel.p68`).
+  - **R70-6:** backend upload / PATCH attach / detach / refuse / base 409 and audit `step_id`; frontend attach / move / detach and Files panel step text.
+  - **R70-7:** about 40 URL cases (pure and API), strict model, LINK_LIMIT 50/51, soft remove + 404s, cross-hub 404, grant levels, frontend anchor `target`/`rel` and `safeLinkHref`.
+  - **R70-8:** off-pattern → plain 422; on-pattern but not live → `STEP_NOT_IN_PROJECT` (other workflow, PDD-Z, PS-999, foreign PS, removed PS).
+  - **R70-9:** PS removal leaves attachments; removed group; remove-confirm count; move off a removed step.
+  - **R70-10:** audit has host + title length and no URL/token; the migration test.
+  - **I75:** builder test (add / upload / remove) plus mine (move / detach); the workflow-auditor re-derived the computed schedule.
+- **Engineer / Executive Viewer (R70-2, P67-69-R03 kept):**
+  - Card level: no GET at all (`http.get` not called), no alert, read-only note, helpers/files/links visible, no write buttons, links open.
+  - **Page level (new):** real `ROLE_MATRIX`, whole `ProjectWorkspacePage`. No `/steps` GET, no `/chambers` GET and zero `role="alert"` on the page. The card shows read-only with helpers, files, the removed group and the link (`target="_blank" rel="noopener noreferrer"`), and has no write control.
+  - Backend: Executive Viewer and Auditor are refused writes (403/404) and still read `step_links`.
+- **Gap tests added (tests only):**
+  - `backend/tests/test_p70_gate_qa.py`, 6 passed:
+    - I75 for a file **move and detach** (engine input repr identical; `schedule_stale` false on all three projects).
+    - A title of exactly 200 is accepted.
+    - A blank title on a 251-character host defaults to `host[:200]`: 201, not a 500 from the DB CHECK.
+    - A removed link drops out of `step_links` and the Gantt count while the row stays (soft).
+    - A file under a removed PS step can be detached with base.
+    - The activity lines "Spec attached to PDD-E" / "Spec moved to the project level" / "Link removed from PDD-C (docs.example.com)", with no URL token in any summary.
+  - `frontend/src/surfaces/project-workspace/components/steps-resources-card.p70-gate.test.tsx`, 2 passed: the page-level Engineer / Executive Viewer check above.
+  - ruff and eslint are clean on both files.
+- **Non-blocking observations:**
+  1. Page `heading-order` (above).
+  2. The card places a file group at its newest version only, so an **older** version that still carries a removed step id does not show in "From removed or earlier steps". It is still listed in the Files panel, with "Step PS-n (no longer on this project)". This is consistent with R01's counting rule; worth a line in OQ #133 if the owner cares.
+  3. The workflow-auditor's R70-5 "Recalculate needed" note (helpers only on Done / excluded steps) stands.
+  4. Security Low 1–4 follow-ups stand.
+- **Verdict:** P70 qa-inspector **PASS**. Suites, coverage gates, goldens, contract, migration, build, budget and axe (card level) are green. Every R70 rule and I75 has tests, and the read-only roles make no `/steps` call and get no false 403.
+
+## [2026-12-27] P70 gate — combined result: PASS
+
+Scope: ADR 0079 (Steps & resources card, per-step files and links), R70-1…R70-10, I75; remediation P70-R01.
+- **security-auditor: PASS.** 0 Critical/High/Medium. Low 1–4 open (invisible Unicode chars in URL, IDN look-alike hosts, bidi in titles, no rate limit on link add/remove).
+- **workflow-auditor: PASS (after P70-R01).** First FAIL: Gantt `file_count` counted file versions, the card counts files by newest version. Fixed (row_number per display name) and re-checked PASS. I75 re-derived: schedules byte-identical across attach/move/detach/link writes; `backend/scheduling` no diff; goldens unchanged.
+- **qa-inspector: PASS.** Backend 3484 passed (17 load timeouts pass on re-run; known p20 contract failure), 96.63%; scheduling 1159, 95.85%; contract 291; p77a up/down/up; frontend vitest 2882 (known app.test failure), tsc/eslint clean, bundle 207 KB gzip; axe 0 on the card.
+- **Follow-ups (non-blocking):** panel titles `<h2>` (heading-order); R70-5 "Recalculate needed" wording for helpers only on done/excluded/0-effort steps; older file versions under removed steps not grouped; Gantt xlsx export has no attachment columns; security Low 1–4; OQ #133 open.
+
+## 2026-12-27 — P70-T05 (orchestrator)
+
+- Committed P70 (excluding `backend/.coverage` and the untracked `docs/HANDOVER/*` IT documents) and pushed to origin main for the Render auto-deploy. Migration p77a is additive, schema-only (never-overwrite-hosted-data rule holds).
+- Note: the Render demo has no object storage configured in `render.yaml`, so file attach may fail there; links do not need storage.

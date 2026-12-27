@@ -2589,3 +2589,24 @@ An Admin or Super Admin can add a step to one project. It works like a workflow-
 ### Invariant
 
 - **I74.** Adding a project-only step with 0 weeks and the default precedence leaves that project's schedule unchanged (every other step's start/end, engineer, chamber, and the completion week) and never changes any other project's input. Removing it restores the project's input to what it was before the add (apart from progress made on it).
+
+## Steps & resources card and step attachments (ADR 0079, owner 2026-12-26)
+
+The project page gets one "Steps & resources" card near the top, where helpers, project-only steps, and files and links per step are seen and edited. Nothing here is scheduler input.
+
+### Rules
+
+- **R70-1 (placement).** The card is full width, directly under the workspace header and its notices, above every other panel. The old bottom-of-column "Steps of this project" card is removed (its dialogs are reused).
+- **R70-2 (read).** The card is built from `GET /projects/{id}/workspace` (Project Workspace READ, hub-scoped): `stages`, `project.step_helpers`, `files[].step_id`, and the new `step_links`. `GET /projects/{id}/steps` is called only with Project Registration READ. Engineer and Executive Viewer see the card read-only with no 403.
+- **R70-3 (helper actions).** "Add helper" / "Edit helpers" appear on design steps only, for `project_workspace.write && project_registration.write`. The save is `PATCH /projects/{id}` with the full `step_helpers` list (other steps unchanged) and `base.step_helpers`; all R68-2/R68-3 checks, codes, audit and recalc are unchanged.
+- **R70-4 (step actions).** "Add step to this project" (card header) and Edit / Remove on project-only rows use the ADR 0078 endpoints and gate unchanged.
+- **R70-5 (explanation).** The card and the Multi-resource badge say: "Projects with a helper or 2+ leaders are scheduled first, with the VIP group, after the next Recalculate." If the project has a helper or 2+ leaders and the served `multi_resource` is false, the card adds that a Recalculate is needed.
+- **R70-6 (files per step).** `project_files.step_id` nullable. `POST /projects/{id}/files` takes optional form field `step_id`; `PATCH /projects/{id}/files/{file_id}` takes `step_id` (string attaches, `null` detaches; base conflict as ADR 0059). Permissions unchanged (upload: Workspace WRITE or Editor grant; PATCH: Workspace WRITE or Admin grant). `FileRead.step_id` is served.
+- **R70-7 (links per step).** Table `project_step_links`. `POST /projects/{id}/step-links` `{step_id, url, title?}` (201; Workspace WRITE or Editor grant) and `DELETE /projects/{id}/step-links/{link_id}` (204; soft remove; Workspace WRITE or Admin grant; hub-scoped, 404 outside or when already removed). URL: trimmed, 1..2048 chars, scheme `http`/`https` only, host required, no whitespace/control characters, no userinfo; anything else 422 `BAD_URL`. Title 1..200 trimmed, defaults to the host. At most 50 live links per (project, step), 422 `LINK_LIMIT`. Strict request models (extra keys forbidden). Read: `WorkspaceRead.step_links: [{id, step_id, url, title, created_by_name, created_at}]`, live links only. Links render with `target="_blank" rel="noopener noreferrer"`, text only.
+- **R70-8 (step id).** Every step-id input matches `^((PDD|OEM)-[A-Z]|PS-[1-9][0-9]{0,6})$` and must be a live step of the project on write, else 422 `STEP_NOT_IN_PROJECT` (unknown pattern: 422 validation error).
+- **R70-9 (removed steps).** Removing a project-only step (R69-9) writes nothing to its files or links. Attachments whose `step_id` is not a live step of the project are shown in a last group "From removed or earlier steps" and can be moved (files), detached (files) or removed (links). The remove-step confirmation states their count.
+- **R70-10 (audit, migration).** `project_file.upload` / `.update` states carry `step_id`. New `project_step_link.add` / `.remove` with `{project_id, step_id, host, title_length}` (no full URL). The migration is additive and schema-only; its downgrade refuses while link rows exist or any file has a `step_id`.
+
+### Invariant
+
+- **I75.** Adding, moving or removing step files and links never changes engine input: the schedule computed before and after is byte-identical, and no attachment write sets `schedule_stale`.

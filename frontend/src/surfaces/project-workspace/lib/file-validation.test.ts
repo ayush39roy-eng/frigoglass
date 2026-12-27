@@ -29,7 +29,7 @@ describe('validateFileDraft (contract §7)', () => {
 });
 
 function fr(id: string, name: string, version: number, created: string): FileRead {
-  return { id, display_name: name, category: 'Other', description: null, version, size_bytes: 1, content_type: 'application/pdf', uploaded_by_name: null, created_at: created };
+  return { id, display_name: name, category: 'Other', description: null, version, size_bytes: 1, content_type: 'application/pdf', uploaded_by_name: null, created_at: created, step_id: null };
 }
 
 describe('groupFiles / nextVersionFor (all versions are returned — P9-T03)', () => {

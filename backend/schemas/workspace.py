@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from models.enums import (
     HardGateReason,
@@ -32,6 +32,16 @@ from schemas.priority import DimensionScore
 from schemas.project import ProjectRead
 
 HORIZON_MAX_WEEK = 78
+
+#: ADR 0079 (R70-8): every step-id input. A workflow step (`PDD-A`..`PDD-Z`,
+#: `OEM-A`..`OEM-Z`) or a project-only step (`PS-<n>`, ADR 0078). A value
+#: off this pattern is a plain 422 validation error; one on it that is not a
+#: live step of the project is 422 `STEP_NOT_IN_PROJECT` (router).
+STEP_ID_PATTERN = r"^((PDD|OEM)-[A-Z]|PS-[1-9][0-9]{0,6})$"
+StepIdInput = Annotated[str, StringConstraints(pattern=STEP_ID_PATTERN)]
+#: R70-7: link limits.
+STEP_LINK_URL_MAX = 2048
+STEP_LINK_TITLE_MAX = 200
 
 
 class WorkspaceProject(ProjectRead):
@@ -164,11 +174,17 @@ class FileRead(BaseModel):
     #: OQ#8: null unless the uploader is the caller.
     uploaded_by_name: str | None
     created_at: datetime
+    #: ADR 0079 (R70-6): the project step this file version belongs to, null
+    #: for a project-level file. May name a step that is no longer live for
+    #: the project (R70-9, "From removed or earlier steps").
+    step_id: str | None
 
 
 class FileUpdateRequest(BaseModel):
-    """`display_name` renames every version of the document. `category` and
-    `description` apply to this version only.
+    """`display_name` renames every version of the document. `category`,
+    `description` and `step_id` apply to this version only. ADR 0079
+    (R70-6): `step_id` set to a live step of the project attaches the file to
+    it; `null` detaches it to the project level.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -176,8 +192,48 @@ class FileUpdateRequest(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=255)
     category: ProjectFileCategory | None = None
     description: str | None = Field(default=None, max_length=2000)
+    step_id: StepIdInput | None = None
     #: P47 (ADR 0059): the values the user started from, per changed field.
     base: EditBase = Field(default_factory=dict)
+
+
+class StepLinkRead(BaseModel):
+    """ADR 0079 (R70-7): one live web link on a project step. `url` is the
+    validated http(s) URL as stored; the frontend renders it as text in
+    `<a target="_blank" rel="noopener noreferrer">`. `step_id` may name a
+    step that is no longer live for the project (R70-9)."""
+
+    id: uuid.UUID
+    step_id: str
+    url: str
+    title: str
+    #: ADR 0028 amendment (same rule as `uploaded_by_name`).
+    created_by_name: str | None
+    created_at: datetime
+
+
+class StepLinkCreateRequest(BaseModel):
+    """ADR 0079 (R70-7). `url` is checked by the router (422 `BAD_URL`):
+    trimmed, 1..2048 characters, `http`/`https` only, a host, no whitespace,
+    control characters or user:password part. `title` is trimmed, 1..200
+    characters; missing or blank defaults to the URL's host."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    step_id: StepIdInput
+    url: str
+    title: str | None = Field(default=None, max_length=STEP_LINK_TITLE_MAX)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _trim_title(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return None
+            if any(ord(ch) < 32 or 127 <= ord(ch) < 160 for ch in value):
+                raise ValueError("title must not contain control characters")
+        return value
 
 
 class CommentRead(BaseModel):
@@ -237,6 +293,9 @@ class WorkspaceRead(BaseModel):
     stages: list[WorkspaceStage]
     priority_score: WorkspacePriorityScore | None
     files: list[FileRead]
+    #: ADR 0079 (R70-7): the project's live step links (removed ones are
+    #: never served), in step then creation order.
+    step_links: list[StepLinkRead]
     #: The latest 50 items, newest first. Page with `GET …/activity`.
     activity: list[ActivityItem]
 

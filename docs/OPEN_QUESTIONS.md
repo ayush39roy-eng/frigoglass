@@ -1519,3 +1519,13 @@ A lab step added to one project has no chamber that accepts it until a Super Adm
 
 **Assuming until answered:** all three as written.
 **Who must answer:** owner.
+
+### 133
+**Files and links per step** *(2026-12-26, P70, ADR 0079, non-blocking)*
+
+1. When a project-only step is removed, its files and links stay on the project in a "From removed or earlier steps" group (nothing is deleted). Is that right, or should they be deleted with the step?
+2. Who may remove a link: today it is the same as editing a project file (Admin, Super Admin, in-scope Hub Planner, project Admin grant). Should the person who added a link also be able to remove it?
+3. On the hosted demo, file upload needs object storage configured on the server; links work without it. On Frigoglass's own servers MinIO is part of the stack.
+
+**Assuming until answered:** 1 and 2 as written.
+**Who must answer:** owner.

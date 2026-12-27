@@ -135,6 +135,29 @@ export interface FileRead {
   content_type: string;
   uploaded_by_name: string | null;
   created_at: string;
+  /** P70 (ADR 0079, R70-6): the step this file is attached to; null = the
+   *  project level. Not checked against the live steps here: an id that is no
+   *  longer a live step shows under "From removed or earlier steps" (R70-9). */
+  step_id: string | null;
+}
+
+/** P70 (ADR 0079, R70-7): one live link on a step (`WorkspaceRead.step_links`).
+ *  Rendered as text inside `<a target="_blank" rel="noopener noreferrer">`. */
+export interface StepLinkRead {
+  id: Id;
+  step_id: string;
+  url: string;
+  title: string;
+  created_by_name: string | null;
+  created_at: string;
+}
+
+/** P70 (R70-7): `POST /projects/{id}/step-links` (strict, extra keys refused).
+ *  `title` omitted = the server uses the host. */
+export interface StepLinkCreateRequest {
+  step_id: string;
+  url: string;
+  title?: string;
 }
 
 export interface CommentRead {
@@ -172,6 +195,8 @@ export interface WorkspaceResponse {
   stages: WorkspaceStage[];
   priority_score: WorkspacePriorityScore | null;
   files: FileRead[];
+  /** P70 (ADR 0079, R70-7): the live links of the project's steps. */
+  step_links: StepLinkRead[];
   /** Latest 50, newest first. */
   activity: ActivityItem[];
 }
@@ -199,12 +224,16 @@ export interface FileUploadInput {
   display_name: string;
   category: FileCategory;
   description?: string | undefined;
+  /** P70 (R70-6): attach the upload to this step (optional form field). */
+  step_id?: string | undefined;
 }
 
 export interface FilePatchRequest {
   display_name?: string;
   category?: FileCategory;
   description?: string | null;
+  /** P70 (R70-6): a step id attaches the file to it; null detaches it to the project level. */
+  step_id?: string | null;
   /** P47 (ADR 0059 C1): the value as read of each field sent; `{}` = no check. */
   base?: EditBase;
 }

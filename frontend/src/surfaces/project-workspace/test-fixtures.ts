@@ -151,6 +151,7 @@ export function workspaceFixture(over: Partial<WorkspaceResponse> = {}): Workspa
         content_type: 'application/pdf',
         uploaded_by_name: null,
         created_at: '2026-09-20T09:00:00Z',
+        step_id: null,
       },
       {
         id: 'f-0',
@@ -162,8 +163,10 @@ export function workspaceFixture(over: Partial<WorkspaceResponse> = {}): Workspa
         content_type: 'application/pdf',
         uploaded_by_name: 'Sam Super',
         created_at: '2026-09-10T09:00:00Z',
+        step_id: null,
       },
     ],
+    step_links: [],
     activity: [
       {
         kind: 'comment',

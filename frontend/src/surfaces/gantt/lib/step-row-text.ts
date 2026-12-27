@@ -49,6 +49,9 @@ export function stepBarTitle(
   if (helpers !== null) parts.push(helpers);
   // P69 (ADR 0078): a step of this project only.
   if (s.is_project_step === true) parts.push(PROJECT_STEP_COPY.tag);
+  // P70 (ADR 0079 §10): the step's files and links, when it has any.
+  const attachments = attachmentsPhrase(s);
+  if (attachments !== null) parts.push(attachments);
   // P65 (R65-9): a frozen / fixed row covering a week no leader covers.
   if (s.no_leader) parts.push(NO_LEADER_WEEKS_TEXT);
   return parts.join(' · ');
@@ -67,6 +70,17 @@ export function helpersPhrase(
   if (!list || list.length === 0) return null;
   const items = list.map((h) => `${h.name} ${String(h.weeks_booked)} wk from ${fmt(h.from_week)}`);
   return `${list.length > 1 ? 'Helpers' : 'Helper'}: ${items.join(', ')}`;
+}
+
+/**
+ * P70 (ADR 0079 §10): "2 files, 1 link" from the served `file_count` /
+ * `link_count`; null when both are 0 or not served.
+ */
+export function attachmentsPhrase(s: Pick<GanttStepRow, 'file_count' | 'link_count'>): string | null {
+  const files = s.file_count ?? 0;
+  const links = s.link_count ?? 0;
+  if (files === 0 && links === 0) return null;
+  return `${String(files)} ${files === 1 ? 'file' : 'files'}, ${String(links)} ${links === 1 ? 'link' : 'links'}`;
 }
 
 /** P65 (ADR 0074, R65-9): hover text for the served `no_leader` flag. */

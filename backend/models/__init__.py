@@ -45,7 +45,7 @@ from models.workflow import (
     WorkflowLeadTime,
     WorkflowStepTemplate,
 )
-from models.workspace import ProjectComment, ProjectFile
+from models.workspace import ProjectComment, ProjectFile, ProjectStepLink
 
 __all__ = [
     "Base",
@@ -70,6 +70,7 @@ __all__ = [
     "ProjectAccessGrant",
     "ProjectFile",
     "ProjectComment",
+    "ProjectStepLink",
     "StageCheckin",
     "ScheduleRunFollowUp",
     "PriorityScore",

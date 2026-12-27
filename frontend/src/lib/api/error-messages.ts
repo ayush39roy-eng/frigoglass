@@ -130,10 +130,15 @@ export const API_ERROR_MESSAGES: Record<string, string> = {
   PROJECT_STEP_NO_CHAMBER: 'Choose at least one chamber for this lab step. Without a chamber it cannot be booked, and the whole project would be left out of the plan.',
   CHAMBER_NOT_IN_REGION: "Each chamber must be in the project's lab region and listed once.",
   CHAMBERS_NOT_LAB: 'Chambers can only be chosen for a lab step.',
-  PROJECT_STEP_HAS_HELPERS: 'This step has helpers, so it must stay a design step. Remove its helpers in the Edit form first.',
+  PROJECT_STEP_HAS_HELPERS: 'This step has helpers, so it must stay a design step. Remove its helpers first (Edit helpers on its row in Steps & resources).',
   PROJECT_STEP_HAS_PROGRESS: 'Progress is recorded on this step, so its kind cannot change.',
   PROJECT_STEPS_PRESENT: "This project has steps of its own, and the new hub uses the other workflow. Remove the project's own steps first, then change the hub.",
   PROJECT_STEP_NOT_FOUND: 'That step is no longer on this project. Reload the page.',
+  // P70 (ADR 0079, R70-7 / R70-8): files and links per step.
+  BAD_URL:
+    'That link cannot be saved. Use a full web address starting with http:// or https://, with no spaces and no user name or password in it.',
+  LINK_LIMIT: 'This step already has 50 links. Remove one before adding another.',
+  STEP_NOT_IN_PROJECT: 'That step is not on this project any more. Reload the page and choose another step.',
 };
 
 /** Codes whose server `detail` is more useful than the fixed copy (it names

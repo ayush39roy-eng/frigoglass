@@ -19,14 +19,22 @@ import {
   editComment,
   fetchActivity,
   fetchWorkspace,
+  addStepLink,
   patchFile,
   patchStage,
+  removeStepLink,
   recalculate,
   retryUnlessAuth,
   searchMentions,
   uploadFile,
 } from '../api/workspace-api';
-import type { FilePatchRequest, FileUploadInput, StagePatchRequest, WorkspaceResponse } from '../api/types';
+import type {
+  FilePatchRequest,
+  FileUploadInput,
+  StagePatchRequest,
+  StepLinkCreateRequest,
+  WorkspaceResponse,
+} from '../api/types';
 
 export function useWorkspace(projectId: string, freshness?: QueryFreshness) {
   return useQuery({
@@ -87,6 +95,23 @@ export function usePatchFile(projectId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ fileId, body }: { fileId: string; body: FilePatchRequest }) => patchFile(projectId, fileId, body),
+    onSuccess: () => refreshWorkspace(queryClient, projectId),
+  });
+}
+
+/** P70 (ADR 0079): step links. Not engine input (I75): only the workspace re-reads. */
+export function useAddStepLink(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: StepLinkCreateRequest) => addStepLink(projectId, body),
+    onSuccess: () => refreshWorkspace(queryClient, projectId),
+  });
+}
+
+export function useRemoveStepLink(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (linkId: string) => removeStepLink(projectId, linkId),
     onSuccess: () => refreshWorkspace(queryClient, projectId),
   });
 }

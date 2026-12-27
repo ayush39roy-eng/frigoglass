@@ -159,6 +159,7 @@ from services.rate_limit import TokenBucketLimiter
 from services.run_row_leaders import books_engineer_filter
 from services.schedule_readiness import served_outcome_label
 from services.schedule_stale import mark_projects_stale
+from services.step_attachments import attachment_counts
 from services.step_pins import (
     can_write_pins,
     current_length_weeks,
@@ -172,6 +173,14 @@ from services.template_copy import share_lock_categories
 from services.tracking import tracking_status_for
 from services.workflow_durations import step_follows_own_effort
 from services.workspace import row_effective_weeks, row_is_skipped, row_own_effort_kinds
+
+
+def _attachment_fields(
+    counts: dict[tuple[uuid.UUID, str], tuple[int, int]], project_id: uuid.UUID, step_id: str
+) -> dict[str, int]:
+    files, links = counts.get((project_id, step_id), (0, 0))
+    return {"file_count": files, "link_count": links}
+
 
 router = APIRouter(prefix="/gantt", tags=["gantt"])
 
@@ -570,6 +579,8 @@ async def get_gantt(
     # P40-R02: the pins the active run was solved with, for the per-step
     # `pin_lapsed` (stored values compared; the browser derives nothing).
     run_pins = run_pin_windows(active_run.workflow_snapshot if active_run else None)
+    # P70 (ADR 0079 §10): "N files, M links" per step, one grouped query.
+    step_attachments = await attachment_counts(db, project_ids)
 
     gantt_rows: list[GanttProjectRow] = []
     for project in projects:
@@ -712,6 +723,7 @@ async def get_gantt(
                     # booked helpers (the Gantt tooltip).
                     is_project_step=dc.is_project_step_id(step.step_template_id),
                     helpers=served_step_helpers(step.helpers, engineer_names),
+                    **_attachment_fields(step_attachments, project.id, step.step_template_id),
                 )
             )
         if include_unplaced:
@@ -766,6 +778,9 @@ async def get_gantt(
                         leader_team=None,
                         no_leader=False,
                         is_project_step=dc.is_project_step_id(live.step_template_id),
+                        **_attachment_fields(
+                            step_attachments, project.id, live.step_template_id
+                        ),
                     )
                 )
             step_rows.sort(key=lambda r: r.sequence_order)

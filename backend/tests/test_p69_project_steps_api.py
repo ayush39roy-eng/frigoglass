@@ -496,7 +496,8 @@ def test_p76a_migration_up_down_up() -> None:
 
     with PostgresContainer("postgres:17", driver="asyncpg") as pg:
         url = pg.get_connection_url()
-        r = run_alembic(["upgrade", "head"], url)
+        # P70: p76a is no longer head (p77a follows it).
+        r = run_alembic(["upgrade", "p76a_helpers_project_steps"], url)
         assert r.returncode == 0, r.stderr
         assert q(url, "SELECT version_num FROM alembic_version") == "p76a_helpers_project_steps"
         assert q(url, "SELECT to_regclass('project_step_helpers') IS NOT NULL")
@@ -510,7 +511,7 @@ def test_p76a_migration_up_down_up() -> None:
         assert q(url, "SELECT to_regclass('project_step_helpers') IS NULL")
         assert q(url, "SELECT count(*) FROM information_schema.columns WHERE table_name = "
                       "'workflow_step_templates' AND column_name = 'project_id'") == 0
-        r = run_alembic(["upgrade", "head"], url)
+        r = run_alembic(["upgrade", "p76a_helpers_project_steps"], url)
         assert r.returncode == 0, r.stderr
         assert q(url, "SELECT version_num FROM alembic_version") == "p76a_helpers_project_steps"
 

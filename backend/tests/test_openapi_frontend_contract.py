@@ -236,6 +236,7 @@ _PENDING_FRONTEND_FIELDS: dict[tuple[str, str], str] = {
     # removed its entries.
     # P68-T05 / P69-T04 mirrored every P68-T04 / P69-T03 field (ADR 0077 /
     # 0078) and removed their entries.
+    # P70-T03 mirrored every P70-T02 field (ADR 0079) and removed its entries.
 }
 
 
@@ -614,6 +615,12 @@ CONTRACT_TABLE: list[tuple[Path, str, str, str]] = [
     (_WORKSPACE_TS, "WorkspaceResponse", "WorkspaceRead", "exact"),
     (_WORKSPACE_TS, "StagePatchRequest", "StageUpdateRequest", "exact"),
     (_WORKSPACE_TS, "FilePatchRequest", "FileUpdateRequest", "exact"),
+    # P70-T02 (ADR 0079, R70-7): step links (`WorkspaceRead.step_links`,
+    # `POST /projects/{id}/step-links`). `FileRead.step_id`,
+    # `FileUpdateRequest.step_id` and `WorkspaceRead.step_links` ride on the
+    # rows above.
+    (_WORKSPACE_TS, "StepLinkRead", "StepLinkRead", "exact"),
+    (_WORKSPACE_TS, "StepLinkCreateRequest", "StepLinkCreateRequest", "exact"),
     (_WORKSPACE_TS, "MentionCandidate", "MentionCandidate", "exact"),
     (_WORKSPACE_TS, "RecalculateResponse", "RecalculateResponse", "exact"),
     # 2026-09-30 (ADR 0014, P10-T02/P10-T03): "Ask the agent"
@@ -1139,6 +1146,7 @@ _SECTION7_RESPONSE_TYPES = [
     ("WorkspaceStage", "WorkspaceStage"),
     ("WorkspacePriorityScore", "WorkspacePriorityScore"),
     ("FileRead", "FileRead"),
+    ("StepLinkRead", "StepLinkRead"),
     ("CommentRead", "CommentRead"),
     ("WorkspaceResponse", "WorkspaceRead"),
     ("MentionCandidate", "MentionCandidate"),
@@ -1285,3 +1293,30 @@ def test_priority_labels_mirror_p42() -> None:
     assert m, "PRIORITY_LABELS not found in types/enums.ts"
     ts_labels = dict(re.findall(r"(\w+):\s*'([^']*)'", m.group(1)))
     assert ts_labels == dict(dc.PRIORITY_LABELS)
+
+
+def test_step_attachment_shapes_p70() -> None:
+    """P70-T02 (ADR 0079 R70-6 / R70-7 / §10): the backend side of the step
+    attachment contract, pinned independently of the TS mirror."""
+
+    props, required = _backend_fields("StepLinkRead")
+    assert props == required == {
+        "id", "step_id", "url", "title", "created_by_name", "created_at",
+    }  # fmt: skip
+    assert _backend_nullable_fields("StepLinkRead") == {"created_by_name"}
+    props, required = _backend_fields("StepLinkCreateRequest")
+    assert props == {"step_id", "url", "title"} and required == {"step_id", "url"}
+    schemas = _openapi_schemas()
+    assert schemas["StepLinkCreateRequest"].get("additionalProperties") is False
+    assert schemas["StepLinkCreateRequest"]["properties"]["step_id"]["pattern"] == (
+        r"^((PDD|OEM)-[A-Z]|PS-[1-9][0-9]{0,6})$"
+    )
+    props, required = _backend_fields("FileRead")
+    assert "step_id" in props and "step_id" in required
+    assert "step_id" in _backend_nullable_fields("FileRead")
+    props, required = _backend_fields("FileUpdateRequest")
+    assert "step_id" in props and "step_id" not in required
+    props, required = _backend_fields("WorkspaceRead")
+    assert "step_links" in props and "step_links" in required
+    props, required = _backend_fields("GanttStepRow")
+    assert {"file_count", "link_count"} <= props

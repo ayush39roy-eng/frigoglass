@@ -71,6 +71,16 @@ by the author or an Admin / Super Admin. Audit rows for comments record
 ids and lengths, never the text: comments may contain personal data, and
 the audit log is immutable.
 
+**Files and links per step (ADR 0079, R70-6 … R70-10).** A file may carry
+a `step_id` (upload form field; PATCH value attaches, `null` detaches). A
+step link is `POST …/step-links` (Editor grant, like an upload) and a soft
+`DELETE …/step-links/{link_id}` (Admin grant, like a file edit). Every
+step-id write must be a live step of the project (422
+`STEP_NOT_IN_PROJECT`); link URLs are http(s) only with a host and no
+userinfo (422 `BAD_URL`); 50 live links per step (422 `LINK_LIMIT`). Link
+audit rows carry the host and title length, never the URL. None of this is
+engine input and nothing here sets `schedule_stale` (I75).
+
 **OQ#8.** Person names are withheld exactly as the P3-T09 pattern decides.
 See `schemas/workspace.py`. `@mentions` are not resolved and
 `mentioned_user_ids` is always empty until the DPO signs off. A mention
@@ -111,8 +121,9 @@ from models.enums import (
 )
 from models.project import Project
 from models.workflow import ProjectWorkflowStep, WorkflowStepTemplate
-from models.workspace import ProjectComment, ProjectFile
+from models.workspace import ProjectComment, ProjectFile, ProjectStepLink
 from schemas.workspace import (
+    STEP_ID_PATTERN,
     ActivityItem,
     CommentCreateRequest,
     CommentRead,
@@ -121,6 +132,8 @@ from schemas.workspace import (
     FileUpdateRequest,
     RecalculateResponse,
     StageUpdateRequest,
+    StepLinkCreateRequest,
+    StepLinkRead,
     WorkspaceRead,
 )
 from services.edit_conflict import (
@@ -140,6 +153,14 @@ from services.rate_limit import TokenBucketLimiter
 from services.run_dispatch import dispatch_greedy, enqueue_or_fail, find_in_flight_run
 from services.schedule_persistence import create_queued_schedule_run
 from services.schedule_stale import mark_projects_stale
+from services.step_attachments import (
+    MAX_LINKS_PER_STEP,
+    count_live_links,
+    link_audit_state,
+    require_live_step,
+    step_link_read,
+    validate_link_url,
+)
 from services.step_pin_clear import clear_pin_if_started
 from services.template_apply import lock_projects
 from services.workspace import (
@@ -543,6 +564,8 @@ async def upload_file(
     display_name: str = Form(..., min_length=1, max_length=255),
     category: ProjectFileCategory = Form(...),
     description: str | None = Form(default=None, max_length=2000),
+    # ADR 0079 (R70-6 / R70-8): optional, a live step of the project.
+    step_id: str | None = Form(default=None, pattern=STEP_ID_PATTERN),
     db: AsyncSession = Depends(get_db),
     current_user: Principal = Depends(get_current_principal),
 ) -> FileRead:
@@ -560,6 +583,8 @@ async def upload_file(
             "BAD_DISPLAY_NAME",
             [field_error("display_name", "must not be blank")],
         )
+    if step_id is not None:
+        await require_live_step(db, project, step_id)
 
     size = await run_in_threadpool(_read_capped, file)
     if size > MAX_UPLOAD_BYTES:
@@ -610,6 +635,7 @@ async def upload_file(
         content_type=content_type,
         version=version,
         minio_object_key=object_key,
+        step_id=step_id,
     )
     db.add(record)
     try:
@@ -654,6 +680,8 @@ def _file_state(project: Project, f: ProjectFile) -> dict[str, Any]:
         "size_bytes": f.size_bytes,
         "content_type": f.content_type,
         "description_length": len(f.description or ""),
+        # ADR 0079 (R70-10).
+        "step_id": f.step_id,
     }
 
 
@@ -740,6 +768,7 @@ async def update_file(
             "display_name": record.display_name,
             "category": record.category,
             "description": record.description,
+            "step_id": record.step_id,
         },
         refs=lambda name: (
             AuditRef(
@@ -795,6 +824,13 @@ async def update_file(
         record.category = updates["category"]
     if "description" in updates:
         record.description = updates["description"]
+    if "step_id" in updates:
+        # ADR 0079 (R70-6): a value attaches (R70-8: a live step), null detaches.
+        # Re-sending the stored value unchanged is not a write (a file kept
+        # under a removed step can still be renamed, R70-9).
+        if updates["step_id"] is not None and updates["step_id"] != record.step_id:
+            await require_live_step(db, project, updates["step_id"])
+        record.step_id = updates["step_id"]
     await db.flush()
     db.add(
         AuditLogEntry(
@@ -975,6 +1011,112 @@ async def delete_comment(
             hub_id=project.hub_id,
             before_state=before_state,
             after_state=_comment_state(project, comment),
+        )
+    )
+    await db.commit()
+
+
+# --- Step links (ADR 0079, R70-7) -------------------------------------------------------
+
+
+@router.post(
+    "/{project_id}/step-links",
+    response_model=StepLinkRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_step_link(
+    project_id: uuid.UUID,
+    body: StepLinkCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: Principal = Depends(get_current_principal),
+) -> StepLinkRead:
+    """R70-7: Workspace WRITE or an Editor grant (as a file upload). Never
+    sets `schedule_stale` (I75)."""
+
+    project = await _project_or_404(db, project_id, current_user)
+    await authorize_project_action(
+        db, current_user, project,
+        surface=Surface.PROJECT_WORKSPACE, action=Action.WRITE, min_grant_role="editor",
+    )
+    url, host = validate_link_url(body.url)
+    await require_live_step(db, project, body.step_id)
+    # Serialise adds on this project so the per-step limit holds.
+    await db.execute(select(Project.id).where(Project.id == project.id).with_for_update())
+    if await count_live_links(db, project.id, body.step_id) >= MAX_LINKS_PER_STEP:
+        raise CodedHTTPException(
+            HTTP_422,
+            "LINK_LIMIT",
+            f"A step can have at most {MAX_LINKS_PER_STEP} links. Remove one first.",
+        )
+    link = ProjectStepLink(
+        project_id=project.id,
+        step_id=body.step_id,
+        url=url,
+        title=body.title or host[:200],
+        created_by_user_id=current_user.user_id,
+    )
+    db.add(link)
+    await db.flush()
+    db.add(
+        AuditLogEntry(
+            actor_user_id=current_user.user_id,
+            action="project_step_link.add",
+            entity_type="ProjectStepLink",
+            entity_id=str(link.id),
+            hub_id=project.hub_id,
+            before_state=None,
+            after_state=link_audit_state(project, link),
+        )
+    )
+    await db.commit()
+    await db.refresh(link)
+    return step_link_read(link, current_user)
+
+
+@router.delete(
+    "/{project_id}/step-links/{link_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def remove_step_link(
+    project_id: uuid.UUID,
+    link_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: Principal = Depends(get_current_principal),
+) -> None:
+    """R70-7: soft remove; Workspace WRITE or an Admin grant (as a file
+    edit). 404 outside scope, for another project's link, or when already
+    removed. Never sets `schedule_stale` (I75)."""
+
+    project = await _project_or_404(db, project_id, current_user)
+    await authorize_project_action(
+        db, current_user, project,
+        surface=Surface.PROJECT_WORKSPACE, action=Action.WRITE, min_grant_role="admin",
+    )
+    link = (
+        await db.execute(
+            select(ProjectStepLink)
+            .where(
+                ProjectStepLink.id == link_id,
+                ProjectStepLink.project_id == project.id,
+                ProjectStepLink.removed_at.is_(None),
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if link is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Link not found")
+    before_state = link_audit_state(project, link, removed=False)
+    link.removed_at = datetime.now(UTC)
+    link.removed_by_user_id = current_user.user_id
+    await db.flush()
+    db.add(
+        AuditLogEntry(
+            actor_user_id=current_user.user_id,
+            action="project_step_link.remove",
+            entity_type="ProjectStepLink",
+            entity_id=str(link.id),
+            hub_id=project.hub_id,
+            before_state=before_state,
+            after_state=link_audit_state(project, link, removed=True),
         )
     )
     await db.commit()

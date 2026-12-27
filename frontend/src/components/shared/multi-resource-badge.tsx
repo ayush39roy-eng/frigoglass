@@ -18,13 +18,19 @@ export function MultiResourceBadge({
   className,
   countsTowardYear,
   compact = false,
+  description,
 }: {
   className?: string;
   countsTowardYear?: boolean | null | undefined;
   /** Icon only (narrow rows); the name stays for screen readers. */
   compact?: boolean;
+  /** P70 (ADR 0079, R70-5): a longer description in place of the short
+   *  tooltip (the Workspace header passes the explanation sentence). */
+  description?: string;
 }): React.JSX.Element {
-  const title = countsTowardYear === false ? MULTI_RESOURCE_COPY.notCountingTitle : MULTI_RESOURCE_COPY.title;
+  const short = countsTowardYear === false ? MULTI_RESOURCE_COPY.notCountingTitle : MULTI_RESOURCE_COPY.title;
+  const title =
+    description === undefined ? short : countsTowardYear === false ? `${short} ${description}` : description;
   return (
     <span
       className={cn(

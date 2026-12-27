@@ -6,6 +6,7 @@ import { renderWithProviders } from '@/test/render';
 import { seriousAxeViolations } from '@/test/axe';
 import { ApiError } from '@/lib/api/client';
 import { MULTI_RESOURCE_COPY, type StepHelperRead } from '@/lib/step-helpers';
+import { STEPS_RESOURCES_COPY } from '../lib/step-resources';
 
 vi.mock('@/lib/api/reference', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api/reference')>('@/lib/api/reference');
@@ -108,11 +109,14 @@ describe('Workspace — step helpers and the Multi-resource badge (P68)', () => 
     expect(screen.getByTestId('details-step-helpers')).toHaveTextContent('None');
   });
 
-  it('header: the served multi_resource shows "Multi-resource" with "Scheduled first, like VIP"; absent when false', () => {
+  it('header: the served multi_resource shows "Multi-resource" with the R70-5 sentence (P70); absent when false', () => {
     const { unmount } = renderWithProviders(<WorkspaceHeader data={data({ multi_resource: true })} canRecalculate={false} recalc={recalc} />);
     const badge = screen.getByTestId('multi-resource-badge');
     expect(badge).toHaveTextContent('Multi-resource');
-    expect(badge).toHaveAttribute('title', MULTI_RESOURCE_COPY.title);
+    // P70 (ADR 0079, R70-5): the header badge's description is the card's sentence.
+    expect(badge).toHaveAttribute('title', STEPS_RESOURCES_COPY.explanation);
+    expect(badge).toHaveTextContent('scheduled first, with the VIP group');
+    // Elsewhere (board, register, Gantt) the short tooltip stays.
     expect(MULTI_RESOURCE_COPY.title).toBe('Scheduled first, like VIP');
     unmount();
     renderWithProviders(<WorkspaceHeader data={data({ multi_resource: false })} canRecalculate={false} recalc={recalc} />);
@@ -124,7 +128,11 @@ describe('Workspace — step helpers and the Multi-resource badge (P68)', () => 
     renderWithProviders(
       <WorkspaceHeader data={{ ...d, schedule: { ...d.schedule, counts_toward_year: false } }} canRecalculate={false} recalc={recalc} />,
     );
-    expect(screen.getByTestId('multi-resource-badge')).toHaveAttribute('title', MULTI_RESOURCE_COPY.notCountingTitle);
+    // P70: the not-counting text comes first, then the R70-5 sentence.
+    expect(screen.getByTestId('multi-resource-badge')).toHaveAttribute(
+      'title',
+      `${MULTI_RESOURCE_COPY.notCountingTitle} ${STEPS_RESOURCES_COPY.explanation}`,
+    );
   });
 
   it('step list: helpers under their stage (read-only); a project-only stage is marked and labelled by its id', () => {

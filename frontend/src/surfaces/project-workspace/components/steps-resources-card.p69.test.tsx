@@ -38,9 +38,14 @@ import {
   initialAddForm,
   recalcStatusCopy,
 } from '../lib/project-step-form';
-import { ProjectStepsSection } from './project-steps-section';
+import type { WorkspaceResponse, WorkspaceStage } from '../api/types';
+import { StepsResourcesCard } from './steps-resources-card';
 
 /**
+ * P70 (ADR 0079): ported from the P69 "Steps of this project" section tests;
+ * the rows now come from the workspace stages and the actions live in the
+ * "Steps & resources" card. Same behaviour otherwise.
+ *
  * P69-T04 (ADR 0078, R69-1…R69-10 as ruled): the project's steps with its
  * project-only steps marked; "Add step to this project" (defaults from the
  * served DAG, a lab step needs a chamber when it has weeks), edit and remove
@@ -79,13 +84,28 @@ function writeResponse(over: Partial<ProjectStepWriteResponse> = {}): ProjectSte
   return { step: STEPS[2]!, steps: stepsRead(), warnings: [], recalc_status: 'not_needed', ...over } as ProjectStepWriteResponse;
 }
 
-function project() {
-  const base = workspaceFixture();
-  return { ...base.project, id: 'p-1', hub_id: 'hub-1' };
+/** The workspace stages matching the served `/steps` rows (R70-2: the card's rows). */
+function stagesFrom(steps: readonly ProjectStepRead[]): WorkspaceStage[] {
+  return steps.map((p, i) =>
+    stage(i, {
+      step_id: p.step_id, code: p.code, name: p.name, kind: p.kind, sequence_order: p.sequence_order,
+      plan_weeks: p.weeks, is_project_step: p.is_project_step, predecessor_ids: p.predecessor_ids,
+    }),
+  );
 }
 
-function renderSection(canEdit = true, stages = workspaceFixture().stages) {
-  return renderWithProviders(<ProjectStepsSection project={project()} stages={stages} canEdit={canEdit} />);
+function wsData(stages: WorkspaceStage[] = stagesFrom(STEPS)): WorkspaceResponse {
+  const base = workspaceFixture();
+  return { ...base, project: { ...base.project, id: 'p-1', hub_id: 'hub-1' }, stages, files: [], step_links: [] };
+}
+
+function renderSection(canWrite = true, stages?: WorkspaceStage[], options?: Parameters<typeof renderWithProviders>[1]) {
+  return renderWithProviders(<StepsResourcesCard data={wsData(stages)} canWrite={canWrite} />, options);
+}
+
+/** The card's rows render from the workspace at once; the actions wait for `/steps`. */
+async function stepsLoaded() {
+  await screen.findByTestId('project-steps-count');
 }
 
 beforeEach(() => {
@@ -98,15 +118,16 @@ beforeEach(() => {
 });
 
 async function openAdd(user: ReturnType<typeof userEvent.setup>) {
-  await screen.findByTestId('project-steps-list');
+  await stepsLoaded();
   await user.click(screen.getByTestId('project-step-add'));
   return screen.findByTestId('project-step-dialog');
 }
 
-describe('Project steps section (P69)', () => {
+describe('Steps & resources card: project-only steps (P69 behaviour)', () => {
   it('lists the steps in served order; project-only steps say "This project only"; the count is served', async () => {
     const { container } = renderSection();
     const list = await screen.findByTestId('project-steps-list');
+    await stepsLoaded();
     const items = within(list).getAllByRole('listitem');
     expect(items.map((li) => li.getAttribute('data-testid'))).toEqual([
       'project-step-PDD-A', 'project-step-PDD-B', 'project-step-PS-7', 'project-step-PDD-C', 'project-step-PS-8',
@@ -122,14 +143,14 @@ describe('Project steps section (P69)', () => {
   });
 
   it('permissions: a viewer gets the list read-only (no add / edit / remove) and no chamber read', async () => {
-    // P67-69-R03: the read needs Project Registration READ, so the read-only
-    // viewer is a role with Registration READ and no WRITE (Engineer and
-    // Executive Viewer, who have no Registration READ, get no section at all:
-    // see project-steps-section.p67-69-gate.test.tsx).
-    renderWithProviders(<ProjectStepsSection project={project()} stages={workspaceFixture().stages} canEdit={false} />, {
+    // P67-69-R03: the `/steps` read needs Project Registration READ; this
+    // viewer has it without WRITE (Engineer and Executive Viewer, who have no
+    // Registration READ, see the card with no `/steps` read at all: see
+    // steps-resources-card.p67-69-gate.test.tsx).
+    renderSection(false, undefined, {
       session: { roles: ['Executive Viewer'], permissions: permissionsFrom({ project_workspace: 'r', project_registration: 'r' }) },
     });
-    await screen.findByTestId('project-steps-list');
+    await stepsLoaded();
     expect(screen.queryByTestId('project-step-add')).toBeNull();
     expect(screen.queryByTestId('project-step-edit-PS-7')).toBeNull();
     expect(screen.queryByTestId('project-step-remove-PS-7')).toBeNull();
@@ -258,7 +279,7 @@ describe('Project steps section (P69)', () => {
     const user = userEvent.setup();
     http.send.mockResolvedValue(writeResponse({ step: STEPS[4]! }));
     renderSection();
-    await screen.findByTestId('project-steps-list');
+    await stepsLoaded();
     await user.click(screen.getByTestId('project-step-edit-PS-8'));
     const dialog = await screen.findByTestId('project-step-dialog');
     expect(within(dialog).getByRole('heading', { name: 'Edit step: Salt spray' })).toBeInTheDocument();
@@ -276,7 +297,7 @@ describe('Project steps section (P69)', () => {
     const user = userEvent.setup();
     http.send.mockResolvedValue(writeResponse({ step: null }));
     renderSection();
-    await screen.findByTestId('project-steps-list');
+    await stepsLoaded();
     await user.click(screen.getByTestId('project-step-remove-PS-8'));
     const dialog = await screen.findByTestId('project-step-remove-dialog');
     expect(within(dialog).getByRole('heading', { name: 'Remove Salt spray from this project?' })).toBeInTheDocument();
@@ -291,15 +312,15 @@ describe('Project steps section (P69)', () => {
     const user = userEvent.setup();
     http.send.mockRejectedValue(new ApiError(404, 'gone', 'gone', 'PROJECT_STEP_NOT_FOUND'));
     const { unmount } = renderSection();
-    await screen.findByTestId('project-steps-list');
+    await stepsLoaded();
     await user.click(screen.getByTestId('project-step-remove-PS-7'));
     let dialog = await screen.findByTestId('project-step-remove-dialog');
     expect(within(dialog).queryByTestId('project-step-remove-progress')).toBeNull();
     await user.click(within(dialog).getByTestId('project-step-remove-confirm'));
     expect(await within(dialog).findByTestId('project-step-remove-error')).toHaveTextContent(API_ERROR_MESSAGES.PROJECT_STEP_NOT_FOUND!);
     unmount();
-    renderSection(true, [{ ...stage(2), step_id: 'PS-7', actual_start_week: 30 }]);
-    await screen.findByTestId('project-steps-list');
+    renderSection(true, [{ ...stage(2), step_id: 'PS-7', name: 'Customer sign-off', is_project_step: true, actual_start_week: 30 }]);
+    await stepsLoaded();
     await user.click(screen.getByTestId('project-step-remove-PS-7'));
     dialog = await screen.findByTestId('project-step-remove-dialog');
     expect(within(dialog).getByTestId('project-step-remove-progress')).toBeInTheDocument();

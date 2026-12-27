@@ -254,6 +254,10 @@ def test_no_unguarded_delete_route_exists():
             # a project-details edit (Registration WRITE + hub scope), audited
             # and soft (`removed_at`); not a D1 destructive action.
             "/projects/{project_id}/steps/{step_id}",
+            # P70 (ADR 0079 R70-7): removing a step link is a soft remove
+            # (`removed_at`) with the file-edit permission (Workspace WRITE or
+            # an Admin grant), audited; not a D1 destructive action.
+            "/projects/{project_id}/step-links/{link_id}",
             "/vip-items/{item_id}",  # VIP board item, not in D1
             "/whatif/import/scenarios/{scenario_id}",  # D1.4: creator / Super Admin
         ]

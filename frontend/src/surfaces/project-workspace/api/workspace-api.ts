@@ -17,6 +17,8 @@ import type {
   MentionCandidate,
   RecalculateResponse,
   StagePatchRequest,
+  StepLinkCreateRequest,
+  StepLinkRead,
   WorkspaceResponse,
 } from './types';
 
@@ -40,11 +42,24 @@ export function uploadFile(projectId: string, input: FileUploadInput): Promise<F
   form.append('display_name', input.display_name);
   form.append('category', input.category);
   if (input.description) form.append('description', input.description);
+  // P70 (R70-6): optional; the server checks it is a live step of the project.
+  if (input.step_id) form.append('step_id', input.step_id);
   return apiUpload<FileRead>(`/projects/${projectId}/files`, form);
 }
 
 export function patchFile(projectId: string, fileId: string, body: FilePatchRequest): Promise<FileRead> {
   return apiSend<FileRead>('PATCH', `/projects/${projectId}/files/${fileId}`, body);
+}
+
+/** P70 (ADR 0079, R70-7): add a link to a step (201). 422 `BAD_URL` /
+ *  `LINK_LIMIT` / `STEP_NOT_IN_PROJECT` are the server's checks. */
+export function addStepLink(projectId: string, body: StepLinkCreateRequest): Promise<StepLinkRead> {
+  return apiSend<StepLinkRead>('POST', `/projects/${projectId}/step-links`, body);
+}
+
+/** P70 (R70-7): soft-remove a link (204). */
+export function removeStepLink(projectId: string, linkId: string): Promise<void> {
+  return apiSend<void>('DELETE', `/projects/${projectId}/step-links/${encodeURIComponent(linkId)}`);
 }
 
 export function downloadFile(projectId: string, file: FileRead) {

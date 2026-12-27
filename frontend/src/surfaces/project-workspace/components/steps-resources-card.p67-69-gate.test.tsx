@@ -33,9 +33,15 @@ import { Route, Routes } from 'react-router-dom';
 
 import { stage, workspaceFixture } from '../test-fixtures';
 import ProjectWorkspacePage from '../ProjectWorkspacePage';
-import { ProjectStepsSection } from './project-steps-section';
+import type { WorkspaceStage } from '../api/types';
+import { StepsResourcesCard } from './steps-resources-card';
 
 /**
+ * P70 (ADR 0079): ported to the "Steps & resources" card, which replaced the
+ * "Steps of this project" section. R03 is kept: readers without Registration
+ * READ now SEE the card (read-only, from the workspace) but still make no
+ * `/steps` read and get no alert.
+ *
  * P67-69-T05 gate (qa-inspector), ADR 0078.
  *
  * 1. axe at EVERY impact (minor / moderate / serious / critical) over the
@@ -84,12 +90,29 @@ const CHAMBERS = [
 ];
 const stepsRead = () => ({ project_id: 'p-1', workflow_id: 'PDD', steps: STEPS, project_step_count: 2, project_step_limit: 10 });
 
-function renderSection(canEdit = true, options?: Parameters<typeof renderWithProviders>[1]) {
+/** P70: the card's rows are the workspace stages (R70-2), matching `/steps`. */
+function stagesFrom(steps: readonly ProjectStepRead[]): WorkspaceStage[] {
+  return steps.map((p, i) =>
+    stage(i, {
+      step_id: p.step_id, code: p.code, name: p.name, kind: p.kind, sequence_order: p.sequence_order,
+      plan_weeks: p.weeks, is_project_step: p.is_project_step,
+    }),
+  );
+}
+
+function renderSection(canWrite = true, options?: Parameters<typeof renderWithProviders>[1]) {
   const base = workspaceFixture();
   return renderWithProviders(
-    <ProjectStepsSection project={{ ...base.project, id: 'p-1', hub_id: 'hub-1' }} stages={base.stages} canEdit={canEdit} />,
+    <StepsResourcesCard
+      data={{ ...base, project: { ...base.project, id: 'p-1', hub_id: 'hub-1' }, stages: stagesFrom(STEPS), files: [], step_links: [] }}
+      canWrite={canWrite}
+    />,
     options,
   );
+}
+
+async function stepsLoaded() {
+  await screen.findByTestId('project-steps-count');
 }
 
 beforeEach(() => {
@@ -104,18 +127,18 @@ beforeEach(() => {
 describe('P67-69 gate: project steps section, axe at every impact', () => {
   it('the list (editor and read-only) has 0 violations', async () => {
     const { container, unmount } = renderSection(true);
-    await screen.findByTestId('project-steps-list');
+    await stepsLoaded();
     expect(await allAxeViolations(container)).toEqual([]);
     unmount();
     const ro = renderSection(false);
-    await screen.findByTestId('project-steps-list');
+    await stepsLoaded();
     expect(await allAxeViolations(ro.container)).toEqual([]);
   });
 
   it('the add dialog: default, then a lab step held back for a chamber, has 0 violations', async () => {
     const user = userEvent.setup();
     renderSection();
-    await screen.findByTestId('project-steps-list');
+    await stepsLoaded();
     await user.click(screen.getByTestId('project-step-add'));
     const dialog = await screen.findByTestId('project-step-dialog');
     expect(await allAxeViolations(dialog)).toEqual([]);
@@ -134,7 +157,7 @@ describe('P67-69 gate: project steps section, axe at every impact', () => {
     const user = userEvent.setup();
     http.send.mockRejectedValue(new ApiError(422, 'refused', 'x', 'PROJECT_STEP_LIMIT'));
     renderSection();
-    await screen.findByTestId('project-steps-list');
+    await stepsLoaded();
     await user.click(screen.getByTestId('project-step-add'));
     const dialog = await screen.findByTestId('project-step-dialog');
     await user.type(within(dialog).getByLabelText('Name'), 'One more');
@@ -147,7 +170,7 @@ describe('P67-69 gate: project steps section, axe at every impact', () => {
   it('the edit dialog (kind locked by progress) and the remove confirm have 0 violations', async () => {
     const user = userEvent.setup();
     renderSection();
-    await screen.findByTestId('project-steps-list');
+    await stepsLoaded();
     await user.click(screen.getByTestId('project-step-edit-PS-8'));
     const edit = await screen.findByTestId('project-step-dialog');
     await within(edit).findByRole('checkbox', { name: 'Chamber GR-CH-1' });
@@ -169,34 +192,41 @@ function stepsCalls(): unknown[][] {
 
 const NO_REG_READ: RoleName[] = ['Engineer', 'Executive Viewer'];
 
-describe('P67-69-R03 (fixed): readers without Registration READ', () => {
-  it('an Engineer / Executive Viewer on the Workspace sees no error alert from the steps read', async () => {
+describe('P67-69-R03 kept by P70: readers without Registration READ', () => {
+  it('an Engineer / Executive Viewer sees the card with no error alert from the steps read', async () => {
     http.get.mockImplementation((path: string) => {
       if (path === '/projects/p-1/steps') return Promise.reject(FORBIDDEN_STEPS('Executive Viewer'));
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
     renderSection(false, { session: { roles: ['Executive Viewer'], permissions: ROLE_MATRIX['Executive Viewer'] } });
-    await waitFor(() => expect(screen.queryByText(/Loading the project/)).toBeNull());
+    await screen.findByTestId('project-steps-list');
+    await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it.each(NO_REG_READ)('%s: the section makes no GET, shows no alert and renders no card', async (role) => {
+  it.each(NO_REG_READ)('%s: the card is shown read-only from the workspace, with no /steps GET and no alert', async (role) => {
     http.get.mockImplementation((path: string) => {
       if (path === '/projects/p-1/steps') return Promise.reject(FORBIDDEN_STEPS(role));
       return Promise.reject(new Error(`unexpected GET ${path}`));
     });
-    const { container } = renderSection(false, { session: { roles: [role], permissions: ROLE_MATRIX[role] } });
+    renderSection(false, { session: { roles: [role], permissions: ROLE_MATRIX[role] } });
+    const list = await screen.findByTestId('project-steps-list');
     // Let any (wrongly) enabled query settle before asserting its absence.
     await new Promise((r) => setTimeout(r, 50));
     expect(stepsCalls()).toEqual([]);
     expect(http.get).not.toHaveBeenCalledWith('/chambers', expect.anything());
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByTestId('project-steps-section')).toBeNull();
-    expect(container).toBeEmptyDOMElement();
+    expect(within(list).getAllByRole('listitem')).toHaveLength(STEPS.length);
+    expect(screen.getByTestId('project-step-PS-7')).toHaveTextContent('This project only');
+    expect(screen.queryByTestId('project-step-add')).toBeNull();
+    expect(screen.queryByTestId('project-step-edit-PS-7')).toBeNull();
+    expect(screen.queryByTestId('step-attach-PDD-A')).toBeNull();
+    expect(screen.queryByTestId('step-helpers-edit-PDD-A')).toBeNull();
+    expect(screen.queryByTestId('project-steps-count')).toBeNull();
   });
 
   it.each(NO_REG_READ)(
-    '%s on the Workspace page: no steps GET, no section, and the stage list still marks project-only steps',
+    '%s on the Workspace page: no steps GET, the card read-only, and the stage list still marks project-only steps',
     async (role) => {
       const base = workspaceFixture();
       const data = {
@@ -218,19 +248,21 @@ describe('P67-69-R03 (fixed): readers without Registration READ', () => {
       expect(await screen.findByTestId('stage-project-only-PS-7')).toHaveTextContent('This project only');
       await new Promise((r) => setTimeout(r, 50));
       expect(stepsCalls()).toEqual([]);
-      expect(screen.queryByTestId('project-steps-section')).toBeNull();
+      const card = screen.getByTestId('steps-resources-card');
+      expect(within(card).getByTestId('project-step-PS-7')).toHaveTextContent('This project only');
+      expect(within(card).queryByRole('button', { name: /Add helper|Attach file|Add link/ })).toBeNull();
       expect(screen.queryByText('Your role cannot make this change.')).toBeNull();
     },
   );
 
-  it('Registration READ without WRITE: the list is served and shown read-only, no chamber read', async () => {
+  it('Registration READ without WRITE: /steps is read once (the count), the card is read-only, no chamber read', async () => {
     renderSection(false, {
       session: {
         roles: ['Executive Viewer'],
         permissions: permissionsFrom({ project_workspace: 'r', project_registration: 'r' }),
       },
     });
-    await screen.findByTestId('project-steps-list');
+    await stepsLoaded();
     expect(stepsCalls()).toHaveLength(1);
     expect(screen.getByTestId('project-step-PS-7')).toHaveTextContent('This project only');
     expect(screen.queryByTestId('project-step-add')).toBeNull();

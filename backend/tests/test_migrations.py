@@ -69,8 +69,9 @@ from tests.conftest import run_alembic
 #: (`p33b_template_copy`, head): + `template_changes`.
 #: Later heads add: P36/P38/P41/P53/P64-P66 tables (45 at P75a), and P68
 #: (`p76a_helpers_project_steps`): + `project_step_helpers` = 46. Re-counted
-#: 2026-12-18 (the constant had gone stale at 38 since P36).
-EXPECTED_TABLE_COUNT = 46
+#: 2026-12-18 (the constant had gone stale at 38 since P36). P70
+#: (`p77a_step_attachments`, ADR 0079): + `project_step_links` = 47.
+EXPECTED_TABLE_COUNT = 47
 #: Every downgrade target below is older than `p33a_categories` (the 38 of
 #: the p33b head, minus its two tables).
 PRE_P33_TABLE_COUNT = 38 - 2

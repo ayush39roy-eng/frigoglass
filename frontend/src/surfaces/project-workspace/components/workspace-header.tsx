@@ -16,6 +16,7 @@ import { PROJECT_TYPE_LABELS } from '@/types/enums';
 import type { WorkspaceResponse } from '../api/types';
 import type { RecalcState } from '../hooks/use-recalc-flow';
 import { NAME_UNAVAILABLE } from '../lib/people';
+import { STEPS_RESOURCES_COPY } from '../lib/step-resources';
 import { HealthBadge } from './health-badge';
 import { RecalcStatus, RecalculateButton } from './recalc-status';
 
@@ -71,7 +72,11 @@ export function WorkspaceHeader({
             ) : null}
             {/* P68 (ADR 0077, R68-8): served; scheduled first, like a VIP. */}
             {p.multi_resource === true ? (
-              <MultiResourceBadge className="text-xs" countsTowardYear={data.schedule.counts_toward_year} />
+              <MultiResourceBadge
+                className="text-xs"
+                countsTowardYear={data.schedule.counts_toward_year}
+                description={STEPS_RESOURCES_COPY.explanation}
+              />
             ) : null}
             {data.schedule.schedule_stale ? (
               <Badge

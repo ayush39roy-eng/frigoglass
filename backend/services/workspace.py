@@ -540,6 +540,7 @@ def file_read(
         content_type=f.content_type,
         uploaded_by_name=_name_if_self(principal, f.uploaded_by_user_id, names),
         created_at=f.created_at,
+        step_id=f.step_id,
     )
 
 
@@ -658,7 +659,16 @@ def event_summary(entry: AuditLogEntry) -> str:
     if action == "project_file.update":
         if before.get("display_name") != after.get("display_name"):
             return f"File renamed {before.get('display_name')} → {after.get('display_name')}"
+        if before.get("step_id") != after.get("step_id"):
+            # ADR 0079 (R70-6): attached to / moved off a step.
+            if after.get("step_id") is None:
+                return f"{after.get('display_name')} moved to the project level"
+            return f"{after.get('display_name')} attached to {after.get('step_id')}"
         return f"{after.get('display_name')} details updated"
+    if action == "project_step_link.add":
+        return f"Link added to {after.get('step_id')} ({after.get('host')})"
+    if action == "project_step_link.remove":
+        return f"Link removed from {before.get('step_id')} ({before.get('host')})"
     if action == "project.recalculate_requested":
         return "Schedule recalculation requested"
     if action == "project.schedule_recalculated":
@@ -1074,7 +1084,13 @@ async def build_workspace(
         }
     )
 
-    file_names = await user_names(db, [f.uploaded_by_user_id for f in files])
+    # ADR 0079 (R70-7): live step links only.
+    from services.step_attachments import live_step_links, step_link_read
+
+    links = await live_step_links(db, project.id)
+    file_names = await user_names(
+        db, [*(f.uploaded_by_user_id for f in files), *(k.created_by_user_id for k in links)]
+    )
     return WorkspaceRead(
         project=project_payload,
         health=health,
@@ -1083,6 +1099,7 @@ async def build_workspace(
         stages=stages,
         priority_score=priority_score,
         files=[file_read(f, principal, file_names) for f in files],
+        step_links=[step_link_read(k, principal, file_names) for k in links],
         activity=await list_activity(db, project, principal),
     )
 

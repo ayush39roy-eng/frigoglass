@@ -21,10 +21,12 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -65,6 +67,10 @@ class ProjectFile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     #: Object key inside the MinIO bucket (`core/minio_config.py`). Unique —
     #: two rows never share bytes.
     minio_object_key: Mapped[str] = mapped_column(String(1024), nullable=False, unique=True)
+    #: ADR 0079 (R70-6, migration `p77a`): the project step this file belongs
+    #: to, or NULL for a project-level file. No FK: a removed project-only
+    #: step id or a step of another workflow stays storable (R70-9).
+    step_id: Mapped[str | None] = mapped_column(String(10), nullable=True)
 
     project: Mapped[Project] = relationship(back_populates="files")
     uploaded_by: Mapped[User] = relationship()
@@ -75,6 +81,7 @@ class ProjectFile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         CheckConstraint("size_bytes >= 0", name="size_non_negative"),
         CheckConstraint("version >= 1", name="version_positive"),
+        Index("ix_project_files_project_id_step_id", "project_id", "step_id"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debug convenience only
@@ -99,9 +106,7 @@ class ProjectComment(TimestampMixin, Base):
     body_md: Mapped[str] = mapped_column(Text, nullable=False)
     author_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
     edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    soft_deleted_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    soft_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     mentioned_user_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
 
     project: Mapped[Project] = relationship(back_populates="comments_thread")
@@ -109,3 +114,36 @@ class ProjectComment(TimestampMixin, Base):
 
     def __repr__(self) -> str:  # pragma: no cover - debug convenience only
         return f"<ProjectComment {self.id} project={self.project_id}>"
+
+
+class ProjectStepLink(UUIDPrimaryKeyMixin, Base):
+    """ADR 0079 (R70-7, migration `p77a`): a web link attached to one step of
+    a project. **Never hard-deleted**: removal sets `removed_at` /
+    `removed_by_user_id`. `step_id` has no FK, like `ProjectFile.step_id`
+    (R70-9). Not scheduler input (I75).
+    """
+
+    __tablename__ = "project_step_links"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    step_id: Mapped[str] = mapped_column(String(10), nullable=False)
+    url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    removed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+
+    __table_args__ = (
+        CheckConstraint("char_length(url) BETWEEN 1 AND 2048", name="url_length"),
+        CheckConstraint("char_length(title) BETWEEN 1 AND 200", name="title_length"),
+        CheckConstraint("(removed_at IS NULL) = (removed_by_user_id IS NULL)", name="removed_pair"),
+        Index("ix_project_step_links_project_id_step_id", "project_id", "step_id"),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debug convenience only
+        return f"<ProjectStepLink {self.id} project={self.project_id} step={self.step_id}>"

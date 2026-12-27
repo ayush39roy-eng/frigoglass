@@ -391,7 +391,8 @@ def test_p76a_is_additive_on_a_populated_database_and_downgrade_refuses_ps_rows(
         r = run_alembic(["downgrade", "p75a_leader_team"], url)
         assert r.returncode == 0, r.stderr
         assert _digest(url, cols) == before
-        r = run_alembic(["upgrade", "head"], url)
+        # P70: p76a is no longer head (p77a follows it).
+        r = run_alembic(["upgrade", "p76a_helpers_project_steps"], url)
         assert r.returncode == 0, r.stderr
         assert _q(url, "SELECT version_num FROM alembic_version") == "p76a_helpers_project_steps"
         assert _digest(url, cols) == before

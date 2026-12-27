@@ -193,6 +193,11 @@ class GanttStepRow(BaseModel):
     #: load of THIS project's row only (OQ #8): the rows are hub-scoped like
     #: the project.
     helpers: list[GanttStepHelper] | None = None
+    #: P70 (ADR 0079 §10): the files (versions) and live links attached to
+    #: this step of the project, for the details' "N files, M links". 0 when
+    #: none. Counted in one grouped query per Gantt read.
+    file_count: int = 0
+    link_count: int = 0
 
 
 class GanttProjectRow(BaseModel):

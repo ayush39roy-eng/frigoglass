@@ -129,6 +129,10 @@ export interface GanttStepRow {
   /** P68 (ADR 0077, R68-9 as ruled): the helpers the run booked on this design
    *  row, in helper order; null when none. The hover text lists them. */
   helpers?: GanttStepHelper[] | null;
+  /** P70 (ADR 0079 §10): file versions and live links attached to this step
+   *  of the project (0 when none). Served; the hover text says "N files, M links". */
+  file_count?: number;
+  link_count?: number;
 }
 
 /** P68 (R68-9): one helper booked on a design run row. */

@@ -17,7 +17,7 @@ import { AskAgentPanel } from './components/ask-agent-panel';
 import { DetailsPanel } from './components/details-panel';
 import { FilesPanel } from './components/files-panel';
 import { ProgressPanel } from './components/progress-panel';
-import { ProjectStepsSection } from './components/project-steps-section';
+import { StepsResourcesCard } from './components/steps-resources-card';
 import { WorkspaceEditHost } from './components/workspace-edit-host';
 import { WorkspaceHeader } from './components/workspace-header';
 import { useRecalcFlow } from './hooks/use-recalc-flow';
@@ -25,8 +25,9 @@ import { useStagePatch, useWorkspace } from './hooks/use-workspace';
 
 /**
  * Project Workspace (Surface #7; P9 contract §7; docs/PROJECT_AND_STACK.md §2).
- * Sticky header, then two columns: Details + Progress on the left, Files +
- * Activity & Comments on the right.
+ * Sticky header, then the full-width "Steps & resources" card (P70, ADR 0079),
+ * then two columns: Details + Progress on the left, Files + Activity &
+ * Comments on the right.
  *
  * Gating (ADR 0010): every write control needs `project_workspace.write`
  * (Engineer and Executive Viewer are read-only). Details edits also need
@@ -100,6 +101,12 @@ export default function ProjectWorkspacePage(): React.JSX.Element {
             {/* P37 (ADR 0052 §6): health and overrun read the active run's week (I13). */}
             <PlanWeekNotice className="mb-stack" />
             <ReadOnlyNotice surface="project_workspace" what="Editing details, progress, files and comments" className="mb-stack" />
+            {/* P70 (ADR 0079, R70-1): full width, first under the header and its notices,
+                above every other panel. Built from the workspace read, so every reader sees
+                it (read-only without write); `/steps` is read only with Registration READ. */}
+            <div className="mb-gutter">
+              <StepsResourcesCard data={data} canWrite={canWrite} />
+            </div>
             {/* Full-width and first, above the two-column body: this is the one
                 panel every project workspace shares regardless of role or write
                 access, so it gets top billing rather than sitting at the bottom
@@ -116,14 +123,9 @@ export default function ProjectWorkspacePage(): React.JSX.Element {
                   financialsVisible={reg.read}
                 />
                 <ProgressPanel data={data} canWrite={canWrite} onSaveStage={saveStage} recalc={recalc} />
-                {/* P69 (ADR 0078): the project's own steps; add / edit / remove for whoever may edit its details.
-                    P67-69-R03: its read needs Project Registration READ, so it is mounted only then. */}
-                {reg.read ? (
-                  <ProjectStepsSection project={data.project} stages={data.stages} canEdit={canWrite && reg.write} />
-                ) : null}
               </div>
               <div className="flex min-w-0 flex-col gap-gutter">
-                <FilesPanel projectId={data.project.id} files={data.files} canWrite={canWrite} />
+                <FilesPanel projectId={data.project.id} files={data.files} canWrite={canWrite} stages={data.stages} />
                 <ActivityPanel
                   projectId={data.project.id}
                   initial={data.activity}
